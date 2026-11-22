@@ -1,7 +1,7 @@
 import { db, save } from "./db";
-import type { Annotation, Bookmark } from "./model";
-type Kind = "annotation" | "bookmark";
-type Value = Annotation | Bookmark;
+import type { EntityMap } from "./model";
+type Kind = "annotation" | "bookmark" | "ink-stroke" | "pdf-text-box" | "notebook-overlay";
+type Value = EntityMap[Kind];
 type State = { value: Value; deleted: boolean } | null;
 export type ReaderChange = {
   kind: Kind;
@@ -18,7 +18,12 @@ type Entry = {
 };
 type Action = { label: string; entries: Entry[] };
 const equal = (a: unknown, b: unknown) =>
-  JSON.stringify(a) === JSON.stringify(b);
+  JSON.stringify(a) === JSON.stringify(b) || canonical(a) === canonical(b);
+// Synced JSON objects may arrive with their properties in a different order.
+function canonical(value: unknown) {
+  return JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+}
 async function read(kind: Kind, id: string): Promise<State> {
   const row = await db.rows.get(`${kind}:${id}`);
   return row ? { value: row.value as Value, deleted: row.deleted } : null;
@@ -27,14 +32,27 @@ export class ReaderHistory {
   undoStack: Action[] = [];
   redoStack: Action[] = [];
   busy = false;
+  private listeners = new Set<() => void>();
+  pending = 0;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
   private tail: Promise<unknown> = Promise.resolve();
   private enqueue<T>(action: () => Promise<T>): Promise<T> {
-    const next = this.tail.then(action, action);
+    this.pending++;
+    const next = this.tail.then(action, action).finally(() => {
+      this.pending--;
+      this.listeners.forEach(listener => listener());
+    });
     this.tail = next.catch(() => {});
     return next;
   }
-  perform(label: string, changes: ReaderChange[]) {
-    return this.enqueue(() => this.performNow(label, changes));
+  perform(label: string, changes: ReaderChange[], prepare?: () => Promise<unknown>) {
+    return this.enqueue(async () => {
+      if (prepare) await prepare();
+      await this.performNow(label, changes);
+    });
   }
   private async performNow(label: string, changes: ReaderChange[]) {
     this.busy = true;

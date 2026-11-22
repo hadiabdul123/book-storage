@@ -64,6 +64,9 @@ export function validLocator(value: unknown): value is Locator {
 export function validAnnotation(a: unknown): a is Annotation {
   return (
     object(a) &&
+    (a.passages === undefined || (Array.isArray(a.passages) && a.passages.length > 0 &&
+      a.passages.every((p: unknown) => object(p) && typeof p.text === "string" && validLocator(p.locator) &&
+        p.locator.hash === a.locator?.hash && p.locator.type === a.locator?.type))) &&
     (a.sources === undefined || (Array.isArray(a.sources) && a.sources.length <= 100 && a.sources.every(validSourceRef))) &&
     (a.type === undefined ||
       a.type === "highlight" ||

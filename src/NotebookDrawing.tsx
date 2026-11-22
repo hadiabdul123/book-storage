@@ -1,3 +1,4 @@
+import { historyShortcut } from "./reader/geometry";
 import { useEffect, useRef, useState } from "react";
 import { Node, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -43,6 +44,12 @@ function DrawingView({ node, extension, updateAttributes, selected }: NodeViewPr
     return () => { element.removeEventListener("touchstart", start); element.removeEventListener("touchmove", move); element.removeEventListener("touchend", end); element.removeEventListener("touchcancel", end); };
   }, []);
   return <NodeViewWrapper as="figure" className={`drawing-block ${selected ? "selected" : ""}`} contentEditable={false}
+    onKeyDownCapture={(event: React.KeyboardEvent) => {
+      const direction = historyShortcut(event);
+      if (!editing || !direction || (event.target as Element).closest("input,textarea,select")) return;
+      event.preventDefault(); event.stopPropagation();
+      void history.current.move(direction === "redo").catch(e => setMessage(e.message));
+    }}
     onMouseDownCapture={(e: React.MouseEvent) => { if ((e.target as Element).closest("button")) { e.preventDefault(); e.stopPropagation(); } }}>
     <figcaption><span>Drawing · saved with this page</span><button className="text-button" onClick={() => setEditing(!editing)}>{editing ? "Done drawing" : "Edit drawing"}</button></figcaption>
     {editing && <InkToolbar style={style} change={setStyle} undo={() => void history.current.move().catch(e => setMessage(e.message))} redo={() => void history.current.move(true).catch(e => setMessage(e.message))} />}

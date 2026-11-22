@@ -362,6 +362,10 @@ test("PDF ink survives reopening, supports undo and exports a separate marked PD
   await clickTool(page, "Draw on PDF"); await expect(page.locator(".reader-host")).not.toHaveAttribute("aria-busy", "true");
   await draw(page, '.pdf-page[data-page="1"] .pdf-ink-layer');
   await expect(page.locator('.pdf-page[data-page="1"] .pdf-ink-layer path')).toHaveCount(2);
+  await page.keyboard.press("Control+z");
+  await expect(page.locator('.pdf-page[data-page="1"] .pdf-ink-layer path')).toHaveCount(1);
+  await page.keyboard.press("Control+Shift+z");
+  await expect(page.locator('.pdf-page[data-page="1"] .pdf-ink-layer path')).toHaveCount(2);
   await page.getByRole("button", { name: "Undo drawing", exact: true }).click();
   await expect(page.locator('.pdf-page[data-page="1"] .pdf-ink-layer path')).toHaveCount(1);
   await page.getByRole("button", { name: "Redo drawing", exact: true }).click();

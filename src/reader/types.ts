@@ -23,6 +23,7 @@ export type ScreenRect = {
   bottom: number;
 };
 export interface ReaderEvents {
+  history?: import("../readerHistory").ReaderHistory;
   onSelectionInteraction?: (adjusting: boolean) => void;
   onMouseSelection?: (dragging: boolean) => void;
   canEdgeTurn?: () => boolean;
@@ -48,6 +49,7 @@ export interface ReaderEvents {
 export interface ReaderAdapter {
   context: (selection: Selection) => Promise<string>;
   bounds: (locator: Locator) => ScreenRect[];
+  subtractHighlight?: (original: Locator, cut: Locator) => Selection[];
   intersects: (a: Locator, b: Locator) => boolean;
   open: (source: Blob, derived?: Blob) => Promise<void>;
   goTo: (locator: Locator | string) => Promise<void>;

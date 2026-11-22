@@ -1,7 +1,7 @@
 import { useStudyPane } from "./StudyPaneResize";
 import { ReadingPointerControls, useReadingPointer } from "./ReadingPointer";
 import { bindPageSwipes } from "./reader/swipes";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { PenLine } from "lucide-react";
 import { defaultInkStyle } from "./inkTypes";
 const InkToolbar = lazy(() => import("./InkToolbar").then(m => ({ default: m.InkToolbar })));
@@ -34,6 +34,7 @@ import { PdfTextView } from "./PdfTextView";
 import { ComfortLayer, ComfortSettings, useReaderComfort } from "./ReaderComfort";
 import { PdfTextBoxTool } from "./PdfTextBoxTool";
 import { belongsToPdf, fitPdfTextBox, layoutBoxText, validPdfTextBox, type BoxRotation, type PdfTextBox } from "./pdfTextBoxes";
+import { ReaderHistory } from "./readerHistory";
 import type { PdfReader } from "./reader/pdf";
 import { comfortablePreferences } from "./readingAppearance";
 import { useReaderViewport } from "./useReaderViewport";
@@ -94,6 +95,7 @@ const noTextBoxes: PdfTextBox[] = [];
 export function Reader({ notify }: { notify: (message: string) => void }) {
   const { id = "" } = useParams(),
     [params] = useSearchParams();
+  const history = useMemo(() => new ReaderHistory(), [id]);
   const book = useLiveQuery(() => get("book", id), [id]);
   const ink = useLiveQuery(async () => (await list("ink-stroke")).filter(s => s.target.type === "pdf" && s.target.bookId === id), [id]) || [];
   const [drawing, setDrawing] = useState(false);
@@ -101,6 +103,7 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
   const [textBoxMode, setTextBoxMode] = useState(false);
   const [textBoxDraft, setTextBoxDraft] = useState<PdfTextBox>();
   const boxDraftRef = useRef<PdfTextBox | undefined>(undefined);
+  const originalBox = useRef<PdfTextBox | undefined>(undefined);
   const boxSave = useRef<Promise<boolean> | undefined>(undefined);
   function updateBoxDraft(box?: PdfTextBox) {
     boxDraftRef.current = box;
@@ -251,6 +254,7 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
     setPlacingBox(false);
     updateBoxDraft(undefined);
     setEditingSavedBox(false);
+    originalBox.current = undefined;
     setTextBoxMode(false);
   }
   async function placeTextBox(page?: number, point?: { x: number; y: number }, existingId?: string) {
@@ -259,15 +263,19 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
     const initial = pdf?.textBoxSurface(page);
     if (!pdf || !initial) return;
     const pageNumber = Number(initial.element.dataset.page);
-    const anchor = (surface: typeof initial, at?: { x: number; y: number }) => {
+    const visibleCenter = (surface: typeof initial) => {
       const { element, viewport } = surface;
       const rect = element.getBoundingClientRect(), readerRect = host.current!.getBoundingClientRect();
-      const x = at?.x ?? (Math.max(rect.left, readerRect.left) + Math.min(rect.right, readerRect.right)) / 2;
-      const y = at?.y ?? (Math.max(rect.top, readerRect.top) + Math.min(rect.bottom, readerRect.bottom)) / 2;
+      const x = (Math.max(rect.left, readerRect.left) + Math.min(rect.right, readerRect.right)) / 2;
+      const y = (Math.max(rect.top, readerRect.top) + Math.min(rect.bottom, readerRect.bottom)) / 2;
       return viewport.convertToPdfPoint((x - rect.left) * viewport.width / rect.width,
         (y - rect.top) * viewport.height / rect.height);
     };
-    const clicked = point && anchor(initial, point);
+    // Preserve the tap within the sheet while a pending spread/crop render settles.
+    const rect = initial.element.getBoundingClientRect();
+    const relative = point && rect.width && rect.height ? {
+      x: (point.x - rect.left) / rect.width, y: (point.y - rect.top) / rect.height,
+    } : undefined;
     let surface: typeof initial | undefined = initial;
     if (!initial.ready) {
       const request = {};
@@ -288,23 +296,23 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
     }
     if (!surface?.ready) { notify("The PDF page is not ready for a text box."); return; }
     const existing = existingId && textBoxes.find(box => box.id === existingId && belongsToPdf(box, book));
-    if (existing) { setTextBoxMode(true); setEditingSavedBox(true); updateBoxDraft(existing); return; }
+    if (existing) { originalBox.current = existing; setTextBoxMode(true); setEditingSavedBox(true); updateBoxDraft(existing); return; }
     if (existingId) { notify("This text box is no longer available."); return; }
     const { viewport } = surface;
-    const [pdfX, pdfY] = clicked || anchor(surface);
+    const [pdfX, pdfY] = relative ? viewport.convertToPdfPoint(relative.x * viewport.width, relative.y * viewport.height) : visibleCenter(surface);
     const stamp = now();
     setEditingSavedBox(false);
     updateBoxDraft(fitPdfTextBox({
       id: uid(), bookId: book.id, hash: book.hash, page: pageNumber,
       x: pdfX, y: pdfY, width: 214, height: 82, rotation: viewport.rotation as BoxRotation,
       text: "", fontSize: 16, tint: false, transparent: true, createdAt: stamp, updatedAt: stamp,
-    }, viewport.viewBox as import("./model").Rect));
+    }, surface.bounds, true));
   }
   async function storeTextBox(remove = false): Promise<boolean> {
     if (boxSave.current) return boxSave.current;
     const draft = boxDraftRef.current;
     if (!draft) return true;
-    if (!remove && textBoxes.includes(draft)) {
+    if (!remove && draft === originalBox.current) {
       closeTextBoxes();
       return true;
     }
@@ -318,17 +326,16 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
       const layout = layoutBoxText(box);
       const bounds = (adapter.current as PdfReader)?.textBoxSurface(box.page)?.bounds;
       if (bounds && layout.height > box.height)
-        box = fitPdfTextBox({ ...box, height: Math.ceil(layout.height) }, bounds);
+        box = fitPdfTextBox({ ...box, height: layout.height }, bounds);
       if (!layout.widthFits || layout.height > box.height) {
         notify("This text needs more room on the page. Widen the box or reduce the text size.");
         return false;
       }
     }
     setSavingBox(true);
-    const pending = db.transaction("rw", db.rows, db.outbox, db.conflicts, db.meta, async () => {
-      if (editingSavedBox && !(await get("pdf-text-box", box.id))) throw new Error("This text box was removed on another device.");
-      await save("pdf-text-box", box, remove);
-    }).then(() => {
+    const pending = history.perform(remove ? "Text box deleted" : editingSavedBox ? "Text box edited" : "Text box added", [
+      { kind: "pdf-text-box", value: box, deleted: remove, expected: originalBox.current },
+    ]).then(() => {
       if (boxDraftRef.current?.id === draft.id) closeTextBoxes();
       return true;
     }, cause => { notify(messageOf(cause)); return false; });
@@ -557,6 +564,7 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
             : (await import("./reader/docx")).DocxReader;
       if (cancelled) return;
       reader = new ctor(host.current!, book, {
+        history,
         onShortcut: (event) => interactions.current?.shortcut(event),
         onReaderTap: () => chromeRef.current.tap(),
         onZoom: (value) => {
@@ -685,7 +693,8 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
       comfort.original ? "original" : paper.printFace).catch(e => notifyRef.current(messageOf(e)));
   }, [opened,book?.id,book?.format,comfort.original,paper.printFace,paper.clearPrint,prefs.theme,pdfOriginalColors]);
   useEffect(() => {
-    adapter.current?.annotate(annotations);
+    adapter.current?.annotate(annotations.flatMap(mark => mark.passages
+      ? mark.passages.map(part => ({ ...mark, locator: part.locator, text: part.text })) : [mark]));
   }, [annotations, ready]);
   useEffect(() => {
     if (book?.format === "pdf" && opened) (adapter.current as import("./reader/pdf").PdfReader)?.configureInk(ink, drawing, inkStyle);
@@ -1716,6 +1725,7 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
       <ReaderInteractions
         key={book.id}
         ref={interactions}
+        history={history}
         book={book}
         current={current}
         annotations={annotations}

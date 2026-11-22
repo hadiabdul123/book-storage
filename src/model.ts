@@ -60,7 +60,9 @@ export type Book = {
 };
 export type Collection = { id: string; name: string };
 export type Membership = { id: string; bookId: string; collectionId: string };
+export type HighlightPassage = { locator: Locator; text: string };
 export type Annotation = {
+  passages?: HighlightPassage[];
   sources?: SourceRef[];
   type?: "highlight" | "page-note";
   content?: { version: 1; document: RichNode };

@@ -233,7 +233,7 @@ export function NotebookPaperInk({ editor, overlays, strokes, selectedStrokes, n
         if (next.scaleY !== undefined) next.scaleY = clampScale(absolute.unitY / anchor.box.unit);
         if (!(await latest.current.saveNote())) throw new Error("Save the page before moving this drawing.");
       }
-      await save("notebook-overlay", next);
+      await history.editOverlay(drag.overlay, next);
     }).catch(e => notice(e.message));
   }
   const gestures = { onPointerMove: adjust, onPointerUp: finish, onPointerCancel: finish, onLostPointerCapture: finish };

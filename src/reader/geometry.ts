@@ -72,3 +72,10 @@ export function typingTarget(target: EventTarget | null) {
     'input, textarea, select, [contenteditable="true"], [role="textbox"]',
   );
 }
+
+export function historyShortcut(event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "key" | "shiftKey">) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (key === "z") return event.shiftKey ? "redo" : "undo";
+  if (key === "y") return "redo";
+}

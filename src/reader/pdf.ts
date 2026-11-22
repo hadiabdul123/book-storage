@@ -23,7 +23,7 @@ import type {
   PageViewport,
   RenderTask,
 } from "pdfjs-dist";
-import { findQuote, normalizeRect, quoteAt } from "../anchors";
+import { findQuote, normalizeRect, quoteAt, subtractRange, textNodes } from "../anchors";
 import { narrationSentences } from "./narrationText";
 import { overlap } from "./geometry";
 import {
@@ -147,7 +147,7 @@ export class PdfReader implements ReaderAdapter {
   private textBoxesByPage = new Map<number, PdfTextBox[]>();
   private editingBox?: string;
   private inkStyle = defaultInkStyle;
-  private inkHistory = new InkHistory();
+  private inkHistory: InkHistory;
   private inkLayers = new Map<number, { svg: SVGSVGElement; binding: ReturnType<typeof bindInkSurface> }>();
   private observer?: IntersectionObserver;
   private resizeObserver?: ResizeObserver;
@@ -199,6 +199,7 @@ export class PdfReader implements ReaderAdapter {
     private book: Book,
     private events: ReaderEvents,
   ) {
+    this.inkHistory = new InkHistory(events.history);
     this.view = new ViewIntent({ zoom: 1, rotation: 0, layout: this.layout }, async (intent, signal) => {
       const force = this.forceView; this.forceView = false;
       const geometry = force || intent.zoom !== this.zoom || intent.rotation !== this.rotation ||
@@ -432,6 +433,8 @@ export class PdfReader implements ReaderAdapter {
           )
         : widthScale) * this.zoom;
     state.viewport = pageViewport(original, crop, scale, this.rotation);
+    // During a spread resize, the old page remains visible until PDF.js finishes.
+    if (state.element.querySelector(".pdf-text-box-layer")) this.drawTextBoxes(state);
     state.element.dataset.pdfCrop = crop ? crop.join(",") : "original";
     state.element.dataset.pdfRotation = String(this.rotation);
     state.element.style.width = `${state.viewport.width}px`;
@@ -729,44 +732,44 @@ export class PdfReader implements ReaderAdapter {
       !this.host.contains(range.endContainer)
     )
       return;
-    const fragment = range.cloneContents();
-    fragment.querySelectorAll("br").forEach(br => br.replaceWith(document.createTextNode("\n")));
-    const text = fragment.textContent || range.toString();
-    const rangeRects = Array.from(range.getClientRects());
+    const passages: string[] = [];
     const regions: { page: number; rects: Rect[] }[] = [];
     for (const state of this.pages) {
       if (!state.loaded || !range.intersectsNode(state.element)) continue;
-      const bounds = state.element.getBoundingClientRect(),
-        rects: Rect[] = [];
-      for (const rect of rangeRects) {
-        const left = Math.max(rect.left, bounds.left),
-          right = Math.min(rect.right, bounds.right),
-          top = Math.max(rect.top, bounds.top),
-          bottom = Math.min(rect.bottom, bounds.bottom);
-        if (
-          right - left < 0.5 ||
-          bottom - top < 0.5 ||
-          rect.height > state.viewport.height / 3
-        )
-          continue;
-        const a = state.viewport.convertToPdfPoint(
-            left - bounds.left,
-            top - bounds.top,
-          ),
-          b = state.viewport.convertToPdfPoint(
-            right - bounds.left,
-            bottom - bounds.top,
-          );
-        const normalized = normalizeRect([a[0], a[1], b[0], b[1]]);
-        if (
-          !rects.some((r) =>
-            r.every((v, i) => Math.abs(v - normalized[i]) < 0.1),
-          )
-        )
-          rects.push(normalized);
+      const layer = state.element.querySelector(".textLayer");
+      if (!layer || !range.intersectsNode(layer)) continue;
+      const clipped = document.createRange();
+      clipped.selectNodeContents(layer);
+      if (layer.contains(range.startContainer)) clipped.setStart(range.startContainer, range.startOffset);
+      if (layer.contains(range.endContainer)) clipped.setEnd(range.endContainer, range.endOffset);
+      const fragment = clipped.cloneContents();
+      fragment.querySelectorAll("br").forEach(br => br.replaceWith(document.createTextNode("\n")));
+      const bounds = state.element.getBoundingClientRect();
+      const rects: Rect[] = [];
+      // Measure glyph runs only. A multi-line DOM Range can also return the
+      // bounding rectangles of intervening elements, including an entire page.
+      const run = document.createRange();
+      const ancestor = clipped.commonAncestorContainer;
+      for (const node of ancestor.nodeType === 3 ? [ancestor as Text] : textNodes(ancestor)) {
+        if (!clipped.intersectsNode(node)) continue;
+        run.selectNodeContents(node);
+        if (clipped.startContainer === node) run.setStart(node, clipped.startOffset);
+        if (clipped.endContainer === node) run.setEnd(node, clipped.endOffset);
+        if (run.collapsed) continue;
+        for (const rect of Array.from(run.getClientRects())) {
+          if (!bounds.width || !bounds.height || rect.width <= 0 || rect.height <= 0) continue;
+          const xScale = state.viewport.width / bounds.width, yScale = state.viewport.height / bounds.height;
+          const a = state.viewport.convertToPdfPoint((rect.left - bounds.left)*xScale, (rect.top - bounds.top)*yScale);
+          const b = state.viewport.convertToPdfPoint((rect.right - bounds.left)*xScale, (rect.bottom - bounds.top)*yScale);
+          rects.push(normalizeRect([a[0], a[1], b[0], b[1]]));
+        }
       }
-      if (rects.length) regions.push({ page: state.n, rects });
+      if (rects.length) {
+        passages.push(fragment.textContent || clipped.toString());
+        regions.push({ page: state.n, rects });
+      }
     }
+    const text = passages.join("\n");
     if (!regions.length) return;
     return {
       text,
@@ -1504,7 +1507,7 @@ export class PdfReader implements ReaderAdapter {
       const { lines } = layoutBoxText(box);
       Object.assign(element.style, {
         width: box.width + "px", height: box.height + "px", transform: boxTransform(box, state.viewport),
-        background: boxPaper(box), color: boxInk(box), padding: boxPadding + "px",
+        background: boxPaper(box), color: boxInk(box), padding: boxPadding(box) + "px",
         font: boxFont(box, true), textDecoration: box.underline ? "underline" : "none",
       });
       element.textContent = lines.join("\n");
@@ -1526,7 +1529,7 @@ export class PdfReader implements ReaderAdapter {
       state.element.append(svg);
       const binding = bindInkSurface(svg, {
         target: { type: "pdf", bookId: this.book.id, hash: this.book.hash, page: state.n },
-        history: this.inkHistory, strokes: () => this.allInk(), style: () => this.inkStyle, enabled: () => this.drawing && !this.layingOut && this.host.getAttribute("aria-busy") !== "true" && !this.host.classList.contains("pdf-zooming"),
+        retainCommitted: false, history: this.inkHistory, strokes: () => this.allInk(), style: () => this.inkStyle, enabled: () => this.drawing && !this.layingOut && this.host.getAttribute("aria-busy") !== "true" && !this.host.classList.contains("pdf-zooming"),
         project: (x, y) => state.viewport.convertToViewportPoint(x, y), unproject: (x, y) => state.viewport.convertToPdfPoint(x, y),
         commit: (stroke, deleted) => this.inkHistory.perform(stroke, deleted), error: message => this.events.onError(message),
       });
@@ -1577,6 +1580,50 @@ export class PdfReader implements ReaderAdapter {
           bottom: box.top + y2,
         };
       });
+    });
+  }
+  private highlightRange(locator: Locator): Range {
+    if (locator.type !== "pdf" || !locator.regions?.length) throw new Error("Select highlighted text on the page.");
+    const endpoint = (region: NonNullable<typeof locator.regions>[number], last: boolean) => {
+      const state = this.pages[region.page - 1], layer = state?.element.querySelector(".textLayer");
+      if (!layer || !state.loaded) throw new Error("Open the highlighted pages and try again.");
+      const nodes = textNodes(layer);
+      const bounds = state.element.getBoundingClientRect();
+      const boxes = region.rects.map(rect => viewportRect(state.viewport, rect));
+      const probe = document.createRange();
+      for (const node of last ? nodes.reverse() : nodes) {
+        probe.selectNodeContents(node);
+        const run = probe.getBoundingClientRect();
+        const hits = boxes.filter(([x1,y1,x2,y2]) => run.right > bounds.left+x1 && run.left < bounds.left+x2 &&
+          run.bottom > bounds.top+y1 && run.top < bounds.top+y2);
+        if (!hits.length) continue;
+        for (let n = 0; n < node.length; n++) {
+          const i = last ? node.length-1-n : n;
+          probe.setStart(node,i); probe.setEnd(node,i+1);
+          const glyph = probe.getBoundingClientRect();
+          const x = (glyph.left + glyph.right)/2-bounds.left, y = (glyph.top + glyph.bottom)/2-bounds.top;
+          if (glyph.width && hits.some(([x1,y1,x2,y2]) => x >= x1 && x <= x2 && y >= y1 && y <= y2))
+            return { node, offset: last ? i+1 : i };
+        }
+      }
+      throw new Error("The highlighted text could not be located precisely. Select it again.");
+    };
+    const start = endpoint(locator.regions[0], false), end = endpoint(locator.regions.at(-1)!, true);
+    const range = document.createRange();
+    range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset);
+    // Geometry is the legacy anchor. If a changed text layer resolves it to
+    // different words, leave the saved highlight intact.
+    const normalize = (value: string) => value.replace(/\s/g, "");
+    if (locator.quote && locator.regions.length === 1 && normalize(range.toString()) !== normalize(locator.quote.exact))
+      throw new Error("The highlighted text could not be matched precisely. Select the passage again.");
+    return range;
+  }
+  subtractHighlight(original: Locator, cut: Locator) {
+    const whole = this.highlightRange(original), selection = this.highlightRange(cut);
+    return subtractRange(whole, selection).map(range => {
+      const part = this.selectionFromRange(range);
+      if (!part) throw new Error("The remaining highlight could not be located.");
+      return part;
     });
   }
   intersects(a: Locator, b: Locator) {

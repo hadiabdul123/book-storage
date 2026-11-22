@@ -112,3 +112,15 @@ it("limits raster trimming and retains a footnote at the bottom of a page", () =
   const cropped = blankMargins(data, width, height)!; expect(cropped[0]).toBeLessThanOrEqual(12); expect(cropped[1]).toBeLessThanOrEqual(18);
   ink(48, 149); expect(blankMargins(data, width, height)![3]).toBe(150);
 });
+
+it("queues immediate undo after a pen lift and accepts equivalent synced geometry", async () => {
+  const history = new InkHistory();
+  const original = stroke();
+  await Promise.all([history.perform(original), history.move()]);
+  expect(await get("ink-stroke", original.id)).toBeUndefined();
+  await history.move(true);
+  const reordered = Object.fromEntries(Object.entries(original).reverse()) as InkStroke;
+  await save("ink-stroke", reordered);
+  await history.move();
+  expect(await get("ink-stroke", original.id)).toBeUndefined();
+});

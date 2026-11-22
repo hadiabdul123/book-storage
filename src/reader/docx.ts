@@ -4,6 +4,7 @@ import { bindNativeSelection } from "./nativeSelection";
 import {
   findQuote,
   offsetsForRange,
+  subtractRange,
   rangeForOffsets,
   textNodes,
 } from "../anchors";
@@ -266,6 +267,15 @@ export class DocxReader implements ReaderAdapter {
     if (locator.type !== "docx" || locator.hash !== this.book.hash) return [];
     const range = rangeForOffsets(this.article, locator.start, locator.end);
     return range ? rectsForRange(range) : [];
+  }
+  subtractHighlight(original: Locator, cut: Locator) {
+    if (original.type !== "docx" || cut.type !== "docx") throw new Error("Select text in this document.");
+    const whole = rangeForOffsets(this.article, original.start, original.end);
+    const selection = rangeForOffsets(this.article, cut.start, cut.end);
+    if (!whole || !selection) throw new Error("Select the passage again.");
+    return subtractRange(whole, selection).map(range => ({
+      text: range.toString(), locator: { ...original, ...offsetsForRange(this.article, range) },
+    }));
   }
   intersects(a: Locator, b: Locator) {
     return (

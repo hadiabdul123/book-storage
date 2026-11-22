@@ -17,7 +17,7 @@ import DOMPurify from "dompurify";
 import { rectsForRange, rangeOverlap } from "./geometry";
 import literataFont from "@fontsource/literata/files/literata-latin-400-normal.woff2?url";
 import sansFont from "@fontsource/source-sans-3/files/source-sans-3-latin-400-normal.woff2?url";
-import { findQuote, offsetsForRange, rangeForOffsets } from "../anchors";
+import { findQuote, offsetsForRange, rangeForOffsets, subtractRange } from "../anchors";
 import {
   colors,
   type Annotation,
@@ -607,6 +607,15 @@ export class EpubReader implements ReaderAdapter {
       right: box.left + r.right * scaleX,
       top: box.top + r.top * scaleY,
       bottom: box.top + r.bottom * scaleY,
+    }));
+  }
+  subtractHighlight(original: Locator, cut: Locator) {
+    const whole = this.range(original), selection = this.range(cut);
+    if (original.type !== "epub" || !whole || !selection) throw new Error("Open the chapter and select the passage again.");
+    const contents = (this.rendition.getContents() as unknown as Contents[]).find(c => c.document === whole.startContainer.ownerDocument);
+    if (!contents) throw new Error("The chapter is still opening.");
+    return subtractRange(whole, selection).map(range => ({
+      text: range.toString(), locator: { ...original, cfi: contents.cfiFromRange(range), quote: offsetsForRange(contents.document.body, range).quote },
     }));
   }
   intersects(a: Locator, b: Locator) {

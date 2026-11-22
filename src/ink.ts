@@ -1,7 +1,8 @@
 import { bindInkLasso, type LassoStroke } from "./inkLasso";
 import { getStrokePoints, getStrokeOutlinePoints } from "perfect-freehand";
 import "./ink.css";
-import { db, get, save } from "./db";
+import { ReaderHistory } from "./readerHistory";
+import { db, save } from "./db";
 import { now, uid } from "./model";
 import { sameInkTarget, validInkStroke, type InkPoint, type InkStroke, type InkStyle, type InkTarget } from "./inkTypes";
 export type InkProjection = (x: number, y: number) => number[];
@@ -77,16 +78,20 @@ export function paintInk(svg: SVGSVGElement, strokes: InkStroke[], project?: Ink
 type InkChange = { before?: InkStroke; after?: InkStroke };
 export class InkHistory {
   pending = new Map<string, { stroke: InkStroke; deleted: boolean }>();
-  undoStack: InkChange[][] = [];
-  redoStack: InkChange[][] = [];
+  constructor(private history = new ReaderHistory()) {}
+  get undoStack() { return this.history.undoStack; }
   async perform(stroke: InkStroke, deleted = false) {
     if (!validInkStroke(stroke)) throw new Error("This drawing could not be saved: invalid stroke.");
-    this.pending.set(stroke.id, { stroke, deleted });
-    // A recovery copy survives quota/network failures and a closing reader.
-    const key = `ink-draft:${stroke.id}`;
-    await db.meta.put({ key, value: JSON.stringify({ stroke, deleted }) });
-    await save("ink-stroke", stroke, deleted); this.pending.delete(stroke.id); await db.meta.delete(key).catch(() => {});
-    this.undoStack.push([deleted ? { before:stroke } : { after:stroke }]); this.redoStack = [];
+    const action = { stroke, deleted };
+    this.pending.set(stroke.id, action);
+    const key = "ink-draft:" + stroke.id;
+    await this.history.perform(deleted ? "Stroke erased" : "Stroke drawn", [
+      { kind: "ink-stroke", value: stroke, deleted, expected: deleted ? stroke : undefined },
+    ], () => db.meta.put({ key, value: JSON.stringify(action) }));
+    if (this.pending.get(stroke.id) === action) {
+      this.pending.delete(stroke.id);
+      await db.meta.delete(key).catch(() => {});
+    }
   }
   visible(strokes: InkStroke[]) {
     const result = new Map(strokes.map(s => [s.id, s]));
@@ -96,28 +101,17 @@ export class InkHistory {
   async retry() { for (const action of [...this.pending.values()]) await this.perform(action.stroke, action.deleted); }
   async edit(changes: InkChange[]) {
     if (!changes.length) return;
-    await this.apply(changes);
-    this.undoStack.push(changes);
-    this.redoStack = [];
+    for (const change of changes) if (!validInkStroke(change.after || change.before))
+      throw new Error("The selected ink is outside the page limits.");
+    await this.history.perform("Drawing edited", changes.map(({ before, after }) => ({
+      kind: "ink-stroke", value: (after || before)!, deleted: !after, expected: before,
+    })));
   }
-  private async apply(changes: InkChange[]) {
-    await db.transaction("rw", db.rows, db.outbox, db.conflicts, db.meta, async () => {
-      for (const {before, after} of changes) {
-        const stroke = after || before!;
-        if (!validInkStroke(stroke)) throw new Error("The selected ink is outside the page limits.");
-        const current = await get("ink-stroke", stroke.id);
-        if (JSON.stringify(current) !== JSON.stringify(before))
-          throw new Error("This drawing changed. Select the strokes again.");
-        await save("ink-stroke", stroke, !after);
-      }
-    });
+  async editOverlay(before: import("./notebookAssets").NotebookOverlay, after: typeof before) {
+    await this.history.perform("Drawing moved or resized", [{ kind: "notebook-overlay", value: after, expected: before }]);
   }
   async move(redo = false) {
-    const from = redo ? this.redoStack : this.undoStack, to = redo ? this.undoStack : this.redoStack;
-    const action = from.at(-1);
-    if (!action) return;
-    await this.apply(redo ? action : action.map(({before,after}) => ({ before:after, after:before })));
-    from.pop(); to.push(action);
+    await this.history.move(redo ? "redo" : "undo");
   }
 }
 export async function recoverInkDrafts() {
@@ -192,6 +186,8 @@ export function bindInkSurface(svg: SVGSVGElement, options: {
     if (contacts.size > 1) { cancel(); return; }
     pointer = event.pointerId; pointerType = event.pointerType; if (pointerType === "pen") svg.dataset.inkPenActive = "true";
     gestureStyle = { ...style }; points = [coordinate(event)];
+    svg.tabIndex = -1;
+    svg.focus({ preventScroll: true });
     svg.setPointerCapture(event.pointerId); event.preventDefault(); event.stopPropagation();
     if (style.tool === "eraser") erase(points[0]); schedule();
   };

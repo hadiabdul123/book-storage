@@ -70,6 +70,25 @@ export function rangeForOffsets(
   }
   return null;
 }
+/** Return the ordered ranges on either side of a selection in the same document. */
+export function subtractRange(original: Range, cut: Range): Range[] {
+  if (original.startContainer.ownerDocument !== cut.startContainer.ownerDocument)
+    throw new Error("These passages belong to different documents.");
+  if (original.compareBoundaryPoints(Range.START_TO_END, cut) <= 0 ||
+      original.compareBoundaryPoints(Range.END_TO_START, cut) >= 0) return [original];
+  const remaining: Range[] = [];
+  if (original.compareBoundaryPoints(Range.START_TO_START, cut) < 0) {
+    const left = original.cloneRange();
+    left.setEnd(cut.startContainer, cut.startOffset);
+    remaining.push(left);
+  }
+  if (original.compareBoundaryPoints(Range.END_TO_END, cut) > 0) {
+    const right = original.cloneRange();
+    right.setStart(cut.endContainer, cut.endOffset);
+    remaining.push(right);
+  }
+  return remaining.filter(range => range.toString().trim());
+}
 export function findQuote(
   text: string,
   quote: Quote,

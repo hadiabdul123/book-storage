@@ -5,7 +5,6 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
-  useMemo,
   useRef,
   useState,
   type RefObject,
@@ -24,7 +23,7 @@ import {
   type Locator,
 } from "./model";
 import type { ReaderAdapter, Selection, SelectionSource } from "./reader/types";
-import { overlap, typingTarget } from "./reader/geometry";
+import { overlap, typingTarget, historyShortcut } from "./reader/geometry";
 import { ReaderHistory, type ReaderChange } from "./readerHistory";
 import type { ImageAction } from "./MeaningGallery";
 import { Meaning } from "./Meaning";
@@ -57,6 +56,7 @@ export const ReaderInteractions = forwardRef<
     host: RefObject<HTMLDivElement | null>;
     controls: HTMLElement | null;
     secondaryControls: HTMLElement | null;
+    history: ReaderHistory;
     suspended: boolean;
     ready: boolean;
     notify: (message: string) => void;
@@ -76,6 +76,7 @@ export const ReaderInteractions = forwardRef<
     host,
     controls,
     secondaryControls,
+    history,
     suspended,
     ready,
     notify,
@@ -87,8 +88,8 @@ export const ReaderInteractions = forwardRef<
   },
   ref,
 ) {
-  const history = useMemo(() => new ReaderHistory(), [book.id]);
   const [, refresh] = useState(0);
+  useEffect(() => history.subscribe(() => refresh(n => n + 1)), [history]);
   const [selected, setSelected] = useState<Selection | null>(null);
   const [chosen, setChosen] = useState<string>();
   const [open, setOpen] = useState(false);
@@ -138,16 +139,20 @@ export const ReaderInteractions = forwardRef<
   });
   const latest = useRef({ selected, chosen, bookmarks, current, open });
   latest.current = { selected, chosen, bookmarks, current, open };
+  const intersectsSelection = (a: Annotation, selection: Selection) => (a.passages || [a]).some(
+    part => adapter.current?.intersects(part.locator, selection.locator));
   const matches = selected
     ? annotations.filter(
         (a) =>
           a.type !== "page-note" &&
-          adapter.current?.intersects(a.locator, selected.locator),
+          intersectsSelection(a, selected),
       )
     : [];
   const target =
     annotations.find((a) => a.id === chosen && a.type !== "page-note") ||
     (matches.length === 1 ? matches[0] : undefined);
+  const partialHighlight = !!target && !!selected && selected.kind !== "image" &&
+    (target.text !== selected.text || !samePassage(target.locator, selected.locator));
   const ambiguous = matches.length > 1 && !target;
   useEffect(() => { if (ambiguous && open) setMode("more"); }, [ambiguous, open]);
   const key = selected ? selectionKey(selected) : "";
@@ -267,7 +272,6 @@ export const ReaderInteractions = forwardRef<
     setBusy(true);
     try {
       await history.perform(label, changes);
-      refresh((n) => n + 1);
       if (removed) notify("");
       setFeedback(removed ? label : "");
     } finally {
@@ -288,7 +292,6 @@ export const ReaderInteractions = forwardRef<
       if (label)
         notify(`${direction === "undo" ? "Undid" : "Redid"}: ${label}`);
       setFeedback("");
-      refresh((n) => n + 1);
     } finally {
       setBusy(false);
     }
@@ -304,19 +307,10 @@ export const ReaderInteractions = forwardRef<
       setOpen(false);
       return;
     }
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.repeat)
-      return;
-    const direction =
-      event.key.toLowerCase() === "z"
-        ? event.shiftKey
-          ? "redo"
-          : "undo"
-        : event.key.toLowerCase() === "y"
-          ? "redo"
-          : undefined;
+    const direction = historyShortcut(event);
     if (
       !direction ||
-      !(direction === "undo"
+      !history.pending && !(direction === "undo"
         ? history.undoStack.length
         : history.redoStack.length)
     )
@@ -571,10 +565,27 @@ export const ReaderInteractions = forwardRef<
       window.visualViewport?.removeEventListener("scroll", schedule); document.fonts.removeEventListener("loadingdone", schedule);
     };
   }, [adapter, host, selected, bookmarks, current, open, mode, note, busy, feedback, suspended, ready, rail, adjusting, mouseSelecting, selectionSource]);
-  async function colorAction(color: Color) {
+  async function colorAction(color: Color, whole = false) {
     if (!selected || ambiguous) return;
     if (target) {
       const removing = color === target.color;
+      if (removing && partialHighlight && !whole) {
+        const reader = adapter.current;
+        if (!reader?.subtractHighlight) throw new Error("Select highlighted text to remove.");
+        const passages = (target.passages || [{ text: target.text, locator: target.locator }]).flatMap(part =>
+          reader.intersects(part.locator, selected.locator) ? reader.subtractHighlight!(part.locator, selected.locator) : [part]);
+        if (passages.length) {
+          const text = passages.map(p => p.text.trim()).join(" ? ");
+          const first = passages[0].locator;
+          const locator = first.type === "pdf" ? { ...first, quote: { exact: text, prefix: "", suffix: "" },
+            regions: passages.flatMap(p => p.locator.type === "pdf" ? p.locator.regions || [] : []) } : first;
+          await perform("Selected text unhighlighted", [{ kind: "annotation", value: {
+            ...target, text, locator, passages, updatedAt: now(),
+          }, expected: target }], true);
+          closeSelection();
+          return;
+        }
+      }
       await perform(
         removing ? "Highlight removed" : "Highlight recolored",
         [
@@ -887,6 +898,9 @@ export const ReaderInteractions = forwardRef<
             <button aria-label={selectedBookmark ? "Remove passage bookmark" : "Bookmark passage"} aria-pressed={!!selectedBookmark} onPointerDown={e => e.preventDefault()} onClick={() => void attempt(togglePassage)}><BookmarkIcon size={19} fill={selectedBookmark ? "currentColor" : "none"} /></button>
             {selected.kind === "image" ? <button aria-label="Copy image" title="Copy image" onPointerDown={e => e.preventDefault()} onClick={copyImage}><Copy size={19}/></button> : <button aria-label="Explain" title="Explain with Groq" disabled={busy || selected.text.length > 100} onPointerDown={e => e.preventDefault()} onClick={() => setMode("meaning")}><Sparkles size={19} /></button>}
             <button aria-label={target?.note ? "Edit note" : "Add note"} disabled={ambiguous} onPointerDown={e => e.preventDefault()} onClick={() => setMode(mode === "note" ? "tools" : "note")}><StickyNote size={19} /></button>
+            {target && !ambiguous && partialHighlight &&
+              <button aria-label="Unhighlight selection" title="Unhighlight selection" disabled={busy}
+                onPointerDown={e => e.preventDefault()} onClick={() => void attempt(() => colorAction(target.color))}><Eraser size={18} /></button>}
             {clipAction(true)}
             <button aria-label="More passage actions" aria-expanded={mode === "more"} onPointerDown={e => e.preventDefault()} onClick={() => setMode(mode === "more" ? "tools" : "more")}><MoreHorizontal size={19} /></button>
           </div>
@@ -989,12 +1003,12 @@ export const ReaderInteractions = forwardRef<
               <button
                 className="remove-highlight"
                 aria-label="Remove highlight"
-                title="Remove highlight"
+                title="Remove entire highlight"
                 disabled={busy}
                 onPointerDown={(event) => event.preventDefault()}
-                onClick={() => void attempt(() => colorAction(target.color))}
+                onClick={() => void attempt(() => colorAction(target.color, true))}
               >
-                <Eraser size={17} />
+                <Eraser size={17} />{partialHighlight && <span>Remove entire highlight</span>}
               </button>
             )}
           </div>

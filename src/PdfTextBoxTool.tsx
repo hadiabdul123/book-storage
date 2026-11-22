@@ -55,9 +55,9 @@ export function PdfTextBoxTool({ draft, surface, saved, saving, placing, update,
       const ratio = 1 + (dx * box.width + dy * box.height) / (box.width ** 2 + box.height ** 2);
       const room = fitPdfTextBox({ ...box, width: 100000, height: 100000 }, surface.bounds, true);
       const max = Math.min(room.width / box.width, room.height / box.height, 72 / box.fontSize);
-      const min = Math.min(1, Math.max(8 / box.fontSize, 48 / box.width, 32 / box.height));
+      const min = Math.min(1, Number.EPSILON * Math.max(1, ...surface.bounds.map(Math.abs)) / Math.min(box.width, box.height));
       const scale = Math.max(min, Math.min(ratio, max));
-      update({ ...box, width: box.width * scale, height: box.height * scale, fontSize: Math.round(box.fontSize * scale * 10) / 10 });
+      update({ ...box, width: box.width * scale, height: box.height * scale, fontSize: box.fontSize * scale });
       return;
     }
     const next = mode === "move" ? { ...box, x, y } : { ...box, width: box.width + (mode === "width" ? dx : 0), height: box.height + (mode === "height" ? dy : 0) };
@@ -107,7 +107,7 @@ export function PdfTextBoxTool({ draft, surface, saved, saving, placing, update,
         <div id="pdf-box-format" className="pdf-box-format" data-open={more}>
         <label>Text size <select value={draft.fontSize} disabled={saving}
           onChange={event => update({ ...draft, fontSize: Number(event.target.value) })}>
-          {(!boxFontSizes.some(size => size === draft.fontSize)) && <option>{draft.fontSize}</option>}
+          {(!boxFontSizes.some(size => size === draft.fontSize)) && <option value={draft.fontSize}>{Number(draft.fontSize.toPrecision(3))}</option>}
           {boxFontSizes.map(size => <option key={size}>{size}</option>)}
         </select></label>
         <label>Weight <select value={draft.weight || "regular"} disabled={saving}
@@ -136,7 +136,7 @@ export function PdfTextBoxTool({ draft, surface, saved, saving, placing, update,
         "--handle-unit": (1 / Math.hypot(surface.viewport.transform[0],surface.viewport.transform[1])) + "px" } as React.CSSProperties}>
       <textarea ref={input} aria-label={  `Text box on page ${draft.page}` } maxLength={boxTextLimit}
         value={draft.text} readOnly={saving} placeholder="Type here. Tap outside to save."
-        style={{ background: boxPaper(draft), color: boxInk(draft), padding: boxPadding, font: boxFont(draft, true), textDecoration: draft.underline ? "underline" : "none" }}
+        style={{ background: boxPaper(draft), color: boxInk(draft), padding: boxPadding(draft), font: boxFont(draft, true), textDecoration: draft.underline ? "underline" : "none" }}
         onChange={event => update({ ...draft, text: event.target.value })}
         onKeyDown={event => {
           if (event.key === "Escape" && !saving) { event.preventDefault(); event.stopPropagation(); cancel(); }

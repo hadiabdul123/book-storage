@@ -164,3 +164,38 @@ test("marked PDF includes the text box and ink on their original page", async ({
     return [...new Uint8Array(await source.arrayBuffer())];
   })).toEqual([...bytes]);
 });
+
+test("a small tablet box stays beside the same printed word in a desktop spread", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await openPdf(page);
+  await clickTool(page, "Text box");
+  const paper = page.locator('.pdf-page[data-page="1"]');
+  const word = paper.locator(".textLayer span").filter({hasText:"Page 1"}).first();
+  const marker = (await word.boundingBox())!;
+  await page.mouse.click(marker.x, marker.y + marker.height);
+  const field = page.getByRole("textbox", { name: "Text box on page 1" });
+  await field.fill("a");
+  const grip = page.getByRole("button", { name:"Resize text box", exact:true });
+  const rect = (await grip.boundingBox())!;
+  const draft = (await paper.locator(".pdf-text-box-edit").boundingBox())!;
+  const x = rect.x + rect.width/2, y = rect.y + rect.height/2;
+  await page.mouse.move(x,y); await page.mouse.down();
+  await page.mouse.move(x-draft.width*.9, y-draft.height*.9, {steps:8}); await page.mouse.up();
+  await expect.poll(() => field.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeLessThan(3);
+  await page.getByRole("button", { name:"Save text box" }).click();
+  const box = paper.locator(".pdf-text-box");
+  await expect(box).toHaveText("a");
+  await page.keyboard.press("Control+z"); await expect(box).toHaveCount(0);
+  await page.keyboard.press("Control+y"); await expect(box).toHaveCount(1);
+  await page.setViewportSize({width:1440,height:920});
+  await page.reload();
+  await clickTool(page, "Reading settings");
+  await page.getByRole("combobox", { name:"Pages across",exact:true }).selectOption("2");
+  await page.getByRole("button", { name:"Close panel",exact:true }).click();
+  await expect(page.locator(".reader-host")).toHaveAttribute("data-columns","2");
+  await expect.poll(async () => {
+    const a = await word.boundingBox(), b = await box.boundingBox();
+    return a && b ? Math.hypot(b.x-a.x, b.y-(a.y+a.height)) : Infinity;
+  }).toBeLessThan(4);
+});

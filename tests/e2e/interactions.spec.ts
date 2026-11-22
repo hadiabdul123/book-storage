@@ -33,8 +33,8 @@ async function selectPdf(page: Page, partial = false) {
       )!;
       const at = span.textContent!.indexOf("Dynamic"),
         r = document.createRange();
-      r.setStart(span.firstChild!, at);
-      r.setEnd(span.firstChild!, at + (partial ? 3 : 7));
+      r.setStart(span.firstChild!, at + (partial ? 2 : 0));
+      r.setEnd(span.firstChild!, at + (partial ? 5 : 7));
       const selection = document.getSelection()!;
       selection.removeAllRanges();
       selection.addRange(r);
@@ -100,11 +100,13 @@ test("floating meanings, one-click highlights and partial reselection support un
   await page
     .getByRole("button", { name: "blue highlight", exact: true })
     .click();
-  await expect(page.locator(".pdf-highlight")).toHaveCount(0);
+  const savedText = () => page.evaluate(async () => (await (await import("/src/db.ts")).list("annotation")).map(a => a.text));
+  await expect.poll(savedText).toEqual(["Dy ? ic"]);
+  await expect(page.locator(".pdf-highlight")).toHaveCount(2);
   await page.keyboard.press("Control+z");
-  await expect(page.locator(".pdf-highlight").first()).toBeVisible();
+  await expect.poll(savedText).toEqual(["Dynamic"]);
   await page.keyboard.press("Control+Shift+z");
-  await expect(page.locator(".pdf-highlight")).toHaveCount(0);
+  await expect.poll(savedText).toEqual(["Dy ? ic"]);
   await clickTool(page, "Undo reader change");
   await expect(page.locator(".pdf-highlight").first()).toBeVisible();
   await page.reload();
@@ -283,7 +285,7 @@ for (const format of ["epub", "docx"] as const)
     await expect(
       page.getByRole("button", { name: "Remove bookmark", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
-    await body.evaluate(
+    const selectWord = (word: string) => body.evaluate(
       (body, word) => {
         const doc = body.ownerDocument,
           walker = doc.createTreeWalker(body, 4);
@@ -301,8 +303,9 @@ for (const format of ["epub", "docx"] as const)
           break;
         }
       },
-      format === "epub" ? "beginning" : "Thoughtful",
+      word,
     );
+    await selectWord(format === "epub" ? "beginning" : "Thoughtful");
     await expect(page.locator(".passage-popup")).toBeVisible();
     await showPassageAction(page, "green highlight");
     await page
@@ -353,6 +356,12 @@ for (const format of ["epub", "docx"] as const)
     await openTools(page);
     await expect(marks.first()).toBeVisible({ timeout: 15000 });
     await expect(page.locator(".passage-bookmark")).toHaveCount(1);
+    await selectWord(format === "epub" ? "ginn" : "ought");
+    await expect(page.getByRole("button", {name:"Unhighlight selection",exact:true})).toBeVisible();
+    await page.getByRole("button", {name:"Unhighlight selection",exact:true}).click();
+    await expect.poll(() => page.evaluate(async () => (await (await import("/src/db.ts")).list("annotation")).map(a=>a.text)))
+      .toEqual([format === "epub" ? "be ? ing" : "Th ? ful"]);
+    await expect(marks).toHaveCount(2);
   });
 
 test("overlapping highlights require a choice and failed removal keeps the mark", async ({

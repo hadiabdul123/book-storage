@@ -1,3 +1,4 @@
+import { historyShortcut, typingTarget } from "./reader/geometry";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import "./notebookWorkspace.css";
@@ -572,7 +573,7 @@ export function TopicEditor({ note, toolbarHost, insertHandle, onReady, clipRegi
       <button className="text-button" aria-pressed={paperTool === "draw"} onClick={() => { switchTool("draw"); close(); }}><PenLine size={16} />Draw</button>
       <button className="text-button" aria-pressed={paperTool === "select"} onClick={() => { switchTool("select"); close(); }}><MousePointer2 size={16} />Select drawing</button>
       <button className="text-button" onClick={() => { switchTool("write"); close(); }}><Type size={16} />Write</button>
-      <InkToolbar style={inkStyle} change={style => { inkBinding.current?.flush(); setInkStyle(style); try {localStorage.setItem("notebook-pen-style",JSON.stringify(style));} catch { /* Private browsing */ } switchTool("draw"); }} undo={() => void inkHistory.move().catch(e => setNotice(e.message))} redo={() => void inkHistory.move(true).catch(e => setNotice(e.message))} />
+      <InkToolbar style={inkStyle} change={style => { inkBinding.current?.flush(); setInkStyle(style); try {localStorage.setItem("notebook-pen-style",JSON.stringify(style));} catch { /* Private browsing */ } switchTool("draw"); }} undo={() => void moveDrawing().catch(e => setNotice(e.message))} redo={() => void moveDrawing(true).catch(e => setNotice(e.message))} />
     </div>}
       </>;
       return <div className="note-action-list">
@@ -601,7 +602,19 @@ export function TopicEditor({ note, toolbarHost, insertHandle, onReady, clipRegi
     </div>}
     {copiedMediaIds().length > 0 && <div className="notebook-media-tools"><button className="text-button" onClick={() => pasteMedia(copiedMediaIds())}>Paste attachments</button></div>}      </div>;
     }}/>;
-  return <section className="topic-editor" onDragOverCapture={event => handleDrop(event,false)} onDropCapture={event => handleDrop(event,true)} onBlur={e => {
+  async function moveDrawing(redo = false) {
+    await Promise.all([...inkWrites.current]);
+    await inkHistory.move(redo);
+  }
+  return <section className="topic-editor" onKeyDownCapture={event => {
+    if (paperTool === "write" || event.defaultPrevented || typingTarget(event.target) ||
+        (event.target as Element).closest(".drawing-block")) return;
+    const direction = historyShortcut(event);
+    if (direction) {
+      event.preventDefault(); event.stopPropagation();
+      void moveDrawing(direction === "redo").catch(e => setNotice(e.message));
+    }
+  }} onDragOverCapture={event => handleDrop(event,false)} onDropCapture={event => handleDrop(event,true)} onBlur={e => {
     const target = e.relatedTarget as Node | null;
     if (!e.currentTarget.contains(target) && !toolbarHost?.contains(target)) void flush();
   }}>
