@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 vi.mock("../src/sync", () => ({ cloud: null }));
 import { db, save, list, get } from "../src/db";
-import { enqueueResearch, runResearchQueue, cancelResearch, retryResearch, ResearchFailure } from "../src/research";
+import { enqueueResearch, runResearchQueue, cancelResearch, passageSources, retryResearch, ResearchFailure } from "../src/research";
 import type { SourceRef } from "../src/researchTypes";
 import type { Book } from "../src/model";
 import { textKey, ocrKey } from "../src/pdfText";
@@ -82,4 +82,15 @@ it("searches prepared PDF text and OCR offline while ignoring older editions and
   expect(hits).toHaveLength(3);
   expect(hits.map(hit => hit.locator?.type === "pdf" ? hit.locator.page : hit.noteId)).toEqual(expect.arrayContaining([2, 4, "note"]));
   expect(await db.chunks.count()).toBe(1);
+});
+
+it("uses the exact quote from older passage conversations and keeps the end of long selections", () => {
+  const quote = "Outer space. ".repeat(254) + "The final sentence.";
+  const selected: SourceRef = { kind: "book", id: "selection", bookId: "book", title: "Space",
+    excerpt: "Other text from the same page.", locator: { v:1, type:"docx", hash:"a".repeat(64),
+      start:100, end:100+quote.length, quote:{ exact:quote, prefix:"Before", suffix:"After" } } };
+  const sources = passageSources(selected);
+  expect(sources.map(s => s.excerpt).join("")).toBe(quote);
+  expect(sources.every(s => s.excerpt.length <= 1800)).toBe(true);
+  expect(sources[0].locator).toEqual(selected.locator);
 });

@@ -178,7 +178,8 @@
 }
 @media (max-height: 600px) {
   .research-chrome { gap: 6px; padding-bottom: 8px; }
-  .research-context span, .research-passage:not(.is-expanded) { display: none; }
+  .research-context span { display: none; }
+  .research-passage:not(.is-expanded) :is(blockquote, .research-collect) { display: none; }
   .research-question { gap: 7px; padding-top: 8px; padding-bottom: 8px; }
   .research-question textarea { min-height: 58px; }
   .research-empty { min-height: 100px; }

@@ -389,12 +389,14 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
   }
   async function openResearch(selection: ReaderSelection) {
     if (!book || !(await flushNotebook())) return;
-    try {
-      const context = await adapter.current?.context(selection) || selection.text;
-      setResearchSelection({ id: "selection", kind: "book", title: book.title, bookId: book.id,
-        locator: { ...selection.locator, quote: selection.locator.quote || { exact: selection.text, prefix: "", suffix: "" } }, excerpt: context.slice(0, 2400) });
-      setPanel("research"); chrome.setMenu(false);
-    } catch (e) { notify(messageOf(e)); }
+    const text = selection.text;
+    if (!text.trim() || selection.kind === "image") return;
+    const quote = selection.locator.quote;
+    setResearchSelection({ id: "selection", kind: "book", title: book.title, bookId: book.id,
+      locator: { ...selection.locator, quote: { exact: text, prefix: quote?.prefix || "", suffix: quote?.suffix || "" } },
+      excerpt: text.slice(0, 20000) });
+    interactions.current?.dismiss();
+    setPanel("research"); chrome.setMenu(false);
   }
   async function openNotebook(page: number, hold = false) {
     if (!(await flushNotebook())) return;
@@ -810,7 +812,7 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
   return (
     <main
       ref={shell}
-      data-study-open={panel === "study-notebook" || undefined} data-clipping-region={region || undefined}
+      data-research-open={panel === "research" || undefined} data-study-open={panel === "study-notebook" || undefined} data-clipping-region={region || undefined}
       style={panel === "study-notebook" ? studyPane.style : undefined}
       className={`reader-shell reader-side-tools theme-${prefs.theme}${drawing ? " drawing-active" : ""}${textBoxMode ? " pdf-text-box-active" : ""}${chrome.visible ? " controls-visible" : " reading-mode"}${chrome.menu ? " controls-menu-open" : ""}${swipeEnabled ? " swipe-pages" : ""}${hidePageControls ? " hide-page-controls" : ""}${panel ? " panel-open" : ""}`}
       data-original-pdf-colors={pdfOriginalColors || comfort.original}
@@ -946,7 +948,16 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
               key={name}
               aria-label={label}
               aria-pressed={panel === name}
-              onClick={() => void changePanel(panel === name ? "" : name)}
+              data-passage-research={name === "research" ? "" : undefined}
+              onPointerDown={event => { if (name === "research" && interactions.current?.passage()) event.preventDefault(); }}
+              onClick={() => {
+                if (name === "research") {
+                  const passage = interactions.current?.passage();
+                  if (passage) { void openResearch(passage); return; }
+                  setResearchSelection(undefined);
+                }
+                void changePanel(panel === name ? "" : name);
+              }}
             >
               <Icon size={20} />
             </button>
@@ -1116,7 +1127,7 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
                   }} />
               </Suspense>}
               {panel === "listen" && <div ref={setListenHost} />}
-              {panel === "research" && <ResearchPanel book={book} selection={researchSelection} />}
+              {panel === "research" && <ResearchPanel key={JSON.stringify(researchSelection?.locator || book.id)} book={book} selection={researchSelection} />}
               {panel === "page-notes" && book.format === "pdf" && (
                 <>
                   <label className="notebook-search">
@@ -1735,7 +1746,7 @@ export function Reader({ notify }: { notify: (message: string) => void }) {
         controls={actionsHost}
         secondaryControls={secondaryActionsHost}
         ready={!loading}
-        suspended={(panel !== "" && panel !== "study-notebook") || drawing}
+        suspended={(panel !== "" && panel !== "study-notebook" && panel !== "research") || drawing}
         onMeaningImage={copyMeaningImage}
         onStudy={async (selection, point) => {
           if (panel !== "study-notebook" && !(await flushNotebook())) throw Error("Save the open note and retry inserting the passage.");

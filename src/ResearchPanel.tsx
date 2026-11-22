@@ -4,7 +4,7 @@ import { BookOpen, Globe, Plus, Sparkles, ArrowUp, Copy, NotebookPen, RefreshCw,
 import { db, get, list, save } from "./db";
 import { now, uid, type Book } from "./model";
 import type { ResearchMode, ResearchScope, ResearchThread, SourceRef } from "./researchTypes";
-import { enqueueResearch, cancelResearch, retryResearch } from "./research";
+import { enqueueResearch, cancelResearch, passageSources, passageText, retryResearch } from "./research";
 import { indexBook, scopedChunks, rankChunks, retrieveSources } from "./sourceIndex";
 import { citedSources } from "./sourceReferences";
 import { SourceLink } from "./Citation";
@@ -61,14 +61,15 @@ export function ResearchPanel({ book, selection, notebookId, defaultNoteId, init
     })().catch(e => { if (active) setStatus(e.message); });
     return () => { active = false; };
   }, [book?.id, signature, notebookId, initialThreadId]);
-  const currentSelection = thread?.selection || selection;
-  const term = currentSelection?.locator?.quote?.exact || currentSelection?.excerpt || "";
+  const source = thread ? thread.selection : selection;
+  const term = source ? passageText(source) : "";
+  const currentSelection = source && { ...source, excerpt: term.slice(0, 20000) };
   useEffect(() => {
     let active = true;
     if (!thread) return;
     setQuestion(term ? "Explain this passage in simple terms." : "");
     setSearchQuery(term.slice(0, 300));
-    void db.meta.get(`research-draft:${thread.id}`).then(r => { if (active && r) { try { const d = JSON.parse(r.value); setQuestion(d.question || ""); setSearchQuery(d.searchQuery || term.slice(0, 300)); if (["explain", "sources", "web"].includes(d.mode)) setMode(d.mode); if (Array.isArray(d.bookIds)) setBookIds(d.bookIds); if (Array.isArray(d.noteIds)) setNoteIds(d.noteIds); if (Array.isArray(d.highlightIds)) setHighlightIds(d.highlightIds); } catch { /* Use the selected passage. */ } } });
+    void db.meta.get(`research-draft:${thread.id}`).then(r => { if (active && r) { try { const d = JSON.parse(r.value); setQuestion(d.question || ""); setSearchQuery(d.searchQuery || term.slice(0, 300)); if (!(selection && JSON.stringify(thread.selection?.locator) === signature) && ["explain", "sources", "web"].includes(d.mode)) setMode(d.mode); if (Array.isArray(d.bookIds)) setBookIds(d.bookIds); if (Array.isArray(d.noteIds)) setNoteIds(d.noteIds); if (Array.isArray(d.highlightIds)) setHighlightIds(d.highlightIds); } catch { /* Use the selected passage. */ } } });
     return () => { active = false; };
   }, [thread?.id]);
   useEffect(() => {
@@ -152,7 +153,7 @@ export function ResearchPanel({ book, selection, notebookId, defaultNoteId, init
         const missing = chosenBooks.filter(book => !sources.some(source => source.bookId === book.id));
         if (missing.length) throw new Error(`No readable text was found for ${missing.map(book => book.title).join(", ")}. Prepare its text or remove it from this question.`);
         await saveScope();
-      } else if (currentSelection) sources = [{ ...currentSelection, excerpt: currentSelection.excerpt.slice(0, 2400) }];
+      } else if (currentSelection) sources = passageSources(currentSelection);
       if (mode === "explain" && !sources.length) throw new Error("Select a passage in a book first, or choose My sources or Web.");
       nearEnd.current = true;
       await enqueueResearch(thread.id, { mode, question: question.trim(), ...(mode === "web" ? { searchQuery: searchQuery.trim() || question.trim() } : {}), sources,
@@ -188,7 +189,7 @@ export function ResearchPanel({ book, selection, notebookId, defaultNoteId, init
       }}><Icon size={16} />{label}</button>)}</div>
       {currentSelection && <div className={`research-passage ${passageExpanded ? "is-expanded" : ""}`}>
         <div className="research-passage-label"><Quote size={14} /><span>Selected passage</span><button aria-label={passageExpanded ? "Collapse selected passage" : "Expand selected passage"} aria-expanded={passageExpanded} onClick={() => setPassageExpanded(!passageExpanded)}><ChevronDown size={16} /></button></div>
-        <blockquote>{term.slice(0, 600)}</blockquote>
+        <blockquote>{passageExpanded ? term : term.slice(0, 600)}</blockquote>
         <button className="research-collect" onClick={() => setClip({ text: term, sources: [currentSelection] })}><NotebookPen size={14} />Collect passage</button>
       </div>}
       {mode === "sources" && <><details className="research-source-picker"><summary><BookOpen size={15} /><span>Choose books and notes</span><b>{count}</b><ChevronDown size={15} /></summary><div>

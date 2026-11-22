@@ -34,6 +34,7 @@ export type InteractionHandle = {
   adjusting: (active: boolean) => void;
   mouseSelecting: (active: boolean) => void;
   select: (value: Selection | null, source?: SelectionSource) => void;
+  passage: () => Selection | null;
   openAnnotation: (id: string) => void;
   shortcut: (event: KeyboardEvent) => void;
   dismiss: () => void;
@@ -329,7 +330,7 @@ export const ReaderInteractions = forwardRef<
       if (host.current?.contains(element)) return;
       if (
         !element.closest?.(
-          ".passage-popup, .passage-bookmark, .reader-action-buttons, .reader-feedback, .pdf-selection-handle",
+          ".passage-popup, .passage-bookmark, .reader-action-buttons, .reader-feedback, .pdf-selection-handle, [data-passage-research]",
         )
       ) {
         closeSelection();
@@ -369,6 +370,10 @@ export const ReaderInteractions = forwardRef<
     mouseSelecting: setMouseSelecting,
     select: (value, source) => select(value, undefined, source),
     shortcut,
+    passage: () => {
+      const value = pendingSelection.current?.value ?? (latest.current.open ? latest.current.selected : null);
+      return value?.kind !== "image" ? value : null;
+    },
     dismiss: closeSelection,
     openAnnotation: (id) => {
       const a = annotations.find((a) => a.id === id);
@@ -716,6 +721,8 @@ export const ReaderInteractions = forwardRef<
   const [filing, setFiling] = useState<string>();
   const studyAction = useRef(onStudy);
   studyAction.current = onStudy;
+  const researchAction = useRef(onResearch);
+  researchAction.current = onResearch;
   useEffect(() => {
     const surface = host.current;
     if (!ready || !surface || suspended || book.format !== "pdf") return;
@@ -731,7 +738,10 @@ export const ReaderInteractions = forwardRef<
       }
       if (latest.current.open && selection && selection.locator.type === "pdf" &&
           adapter.current?.bounds(selection.locator).some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return selection;
-    }, (selection, point) => { void studyAction.current(selection, point).catch(error => notify(String(error))); },
+    }, (selection, point, destination) => {
+      const action = destination === "research" ? researchAction.current(selection) : studyAction.current(selection, point);
+      void action.catch(error => notify(String(error)));
+    },
     () => adapter.current?.clearSelection());
   }, [host, adapter, ready, suspended, book.id]);
   function copyImage() {

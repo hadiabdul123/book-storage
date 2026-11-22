@@ -20,6 +20,54 @@ async function select(page: Page) {
   await page.getByRole("button", { name: "Research", exact: true }).click();
   await expect(page.getByRole("region", { name: "Research workspace" })).toBeVisible();
 }
+test("passage research uses only the selected words from the reader rail and an open column", async ({ page, context }, info) => {
+  await open(page);
+  const line = page.locator(".textLayer span").filter({ hasText: /^The universe is expanding\.$/ });
+  const selectWords = (text: string) => line.evaluate((el, text) => {
+    const at = el.textContent!.indexOf(text);
+    const range = document.createRange();
+    range.setStart(el.firstChild!, at);
+    range.setEnd(el.firstChild!, at + text.length);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges(); selection.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  }, text);
+  const rail = page.getByRole("button", { name: "Research book", exact: true });
+  await selectWords("universe");
+  await expect(page.locator(".passage-popup")).toBeVisible();
+  await rail.click();
+  const panel = page.getByRole("region", { name: "Research workspace" });
+  await expect(panel.locator(".research-passage blockquote")).toHaveText("universe");
+  await context.setOffline(true);
+  await panel.getByRole("button", { name: "Save question for later" }).click();
+  const evidence = () => page.evaluate(async () => (await (await import("/src/db.ts")).db.researchJobs.toArray())
+    .flatMap(job => job.request.sources.map(s => s.excerpt)).sort());
+  await expect.poll(evidence).toEqual(["universe"]);
+
+  if (info.project.name === "desktop") {
+    await selectWords("is expanding");
+    await expect(page.locator(".passage-popup")).toBeVisible();
+    const paper = await line.boundingBox();
+    const target = await panel.locator(".research-conversation").boundingBox();
+    const start = await line.evaluate(() => {
+      const rect = document.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      return { x: rect.left + 2, y: rect.top + rect.height / 2 };
+    });
+    expect(paper).toBeTruthy();
+    await page.mouse.move(start.x, start.y); await page.mouse.down();
+    await page.mouse.move(target!.x + 12, target!.y + target!.height / 2, { steps: 12 });
+    await page.mouse.up();
+  } else {
+    await page.getByRole("button", { name: "Close panel", exact: true }).click();
+    await selectWords("is expanding");
+    await showPassageAction(page, "Research");
+    await page.locator(".passage-popup").getByRole("button", {name:"Research", exact:true}).click();
+  }
+  await expect(panel.locator(".research-passage blockquote")).toHaveText("is expanding");
+  await panel.getByRole("button", { name:"Save question for later" }).click();
+  await expect.poll(evidence).toEqual(["is expanding", "universe"]);
+});
+
 async function completeSavedJob(page: Page) {
   await expect(page.locator(".research-pending")).toContainText("Connect your private Supabase");
   await page.evaluate(async () => {

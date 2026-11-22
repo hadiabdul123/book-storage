@@ -2,9 +2,39 @@ import { readLines } from "../supabase/functions/research/lines";
 import { db, get, save } from "./db";
 import { cloud } from "./sync";
 import { now, uid } from "./model";
-import type { ResearchJob, ResearchRequest, ResearchResult } from "./researchTypes";
+import type { ResearchJob, ResearchRequest, ResearchResult, SourceRef } from "./researchTypes";
 import { validSourceRef } from "./sourceReferences";
 import { validBookComparison } from "../supabase/functions/research/comparison";
+
+// Earlier conversations stored nearby book text in the excerpt. The locator
+// keeps the exact selection, including repeated phrases at different locations.
+export function passageText(source: SourceRef) {
+  return source.locator?.quote?.exact || source.excerpt;
+}
+
+export function passageSources(source: SourceRef) {
+  const text = passageText(source);
+  const parts: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    // Each excerpt passed to the model is limited to 1,800 UTF-16 units.
+    let end = Math.min(start + 1800, text.length);
+    if (end < text.length) {
+      const boundary = text.slice(start, end).search(/\s+\S*$/u);
+      if (boundary > 0) end = start + boundary + 1;
+      else if (text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--;
+    }
+    parts.push(text.slice(start, end));
+    if (parts.length > 7) throw new Error("This passage is too long for one research question. Select a shorter passage.");
+    start = end;
+  }
+  // Every chunk links back to the original location. Avoid repeating a long
+  // recovery quote for each chunk in the bounded research request.
+  const location = source.locator && { ...source.locator, quote: undefined };
+  return parts.map((excerpt, i) => i
+    ? { ...source, locator: location, id: source.id + "-" + (i + 1), excerpt }
+    : { ...source, excerpt });
+}
 
 export class ResearchFailure extends Error {
   constructor(message: string, public code: string, public retryAfter = 0) { super(message); }

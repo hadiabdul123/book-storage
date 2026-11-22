@@ -7,7 +7,7 @@ import { reviewQuestion } from "./bookReview";
 import { db, get, save } from "./db";
 import type { Book } from "./model";
 import { ResearchAnswer } from "./ResearchAnswer";
-import { cancelResearch, enqueueResearch, retryResearch } from "./research";
+import { cancelResearch, enqueueResearch, passageSources, passageText, retryResearch } from "./research";
 import type { ResearchJob, ResearchMessage, ResearchScope, ResearchThread, SourceRef } from "./researchTypes";
 import { SaveResearch } from "./SaveResearch";
 import { indexBook, retrieveSources, searchPreparedPassages } from "./sourceIndex";
@@ -186,7 +186,7 @@ export function StudyWorkspace({ study, books, options, messages, resultId, onSe
       const contextual = action === "explain" || (action === "sources" && !selected.length && !!study.selection);
       const mode = contextual ? "explain" : action === "compare" ? "sources" : action;
       let sources: SourceRef[] = [];
-      if (contextual && study.selection) sources = [{ ...study.selection, excerpt: study.selection.excerpt.slice(0, 2400) }];
+      if (contextual && study.selection) sources = passageSources(study.selection);
       if (mode === "sources") {
         if (problems.length) throw new Error(problems.join(" "));
         sources = await retrieveSources(query, scope.bookIds, noteIds, highlightIds, studyBooks, scope.ranges);
@@ -225,7 +225,7 @@ export function StudyWorkspace({ study, books, options, messages, resultId, onSe
         {!!selected.length && <ul aria-label="Selected sources">{selected.map(item => <li key={`${item.kind}-${item.id}`} title={item.title}>{item.title}{item.kind === "bookIds" && scope.ranges?.filter(r => r.bookId === item.id).map(r => " · " + r.label).join("")}</li>)}</ul>}
         {count > selected.length && <small>{count - selected.length} missing {count - selected.length === 1 ? "source" : "sources"}</small>}
       </div>
-      {study.selection && <details className="study-selected-passage"><summary>Original passage</summary><blockquote>{study.selection.excerpt}</blockquote></details>}
+      {study.selection && <details className="study-selected-passage"><summary>Original passage</summary><blockquote>{passageText(study.selection)}</blockquote></details>}
     </header>
     <form className="study-question" onSubmit={event => { event.preventDefault(); void run("sources"); }}>
       {followUp && <div className="study-follow-up">Following up on <strong>{followUp.question}</strong><button className="icon-button" type="button" aria-label="Start an independent question" onClick={() => setFollowUp(undefined)}><X size={16} /></button></div>}
