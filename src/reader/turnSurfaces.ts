@@ -19,7 +19,8 @@ export async function canvasImage(canvas: HTMLCanvasElement, width: number, heig
   const copy = document.createElement("canvas"), scale = Math.min(1.5, 1600 / Math.max(width, height));
   copy.width = Math.max(1, Math.round(width * scale)); copy.height = Math.max(1, Math.round(height * scale));
   copy.getContext("2d")!.drawImage(canvas, 0, 0, copy.width, copy.height);
-  const blob = await new Promise<Blob>((resolve, reject) => copy.toBlob(value => value ? resolve(value) : reject(new Error("Page image unavailable")), "image/png"));
+  // The fold only needs a screen-sized, temporary copy of the opaque PDF.
+  const blob = await new Promise<Blob>((resolve, reject) => copy.toBlob(value => value ? resolve(value) : reject(new Error("Page image unavailable")), "image/jpeg", .93));
   const image = document.createElement("img"); image.src = URL.createObjectURL(blob); image.dataset.turnObjectUrl = image.src; image.alt = ""; image.draggable = false;
   Object.assign(image.style, { width: `${width}px`, height: `${height}px`, display: "block" });
   copy.width = copy.height = 0;

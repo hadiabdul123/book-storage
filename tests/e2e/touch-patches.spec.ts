@@ -297,6 +297,10 @@ test("page buttons animate once, preserve rendered pages and respect reduced mot
   await clickTool(page, "Reading settings");
   await page.getByRole("combobox", { name: "Navigation", exact: true }).selectOption("paginated");
   await page.getByRole("button", { name: "Close panel" }).click();
+  // This case exercises the selected curl after the layout change. A cold
+  // preview taking too long deliberately uses the plain navigation path.
+  await expect.poll(() => page.locator(".turn-surface-cache img").evaluateAll(images =>
+    images.length >= 2 && images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
   const turns = await observePaperTurns(page);
   await page.getByRole("button", { name: "Next page", exact: true }).click();
   await expect.poll(turns).toBe(1);

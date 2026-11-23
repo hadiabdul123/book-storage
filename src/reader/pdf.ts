@@ -1354,7 +1354,7 @@ export class PdfReader implements ReaderAdapter {
         this.surfaces.set(start, { spread, cache });
         const limit = matchMedia("(pointer:coarse)").matches ? 2 : 3;
         while (this.surfaces.size > limit) {
-          const oldest = [...this.surfaces.keys()].find(key => key !== current && key !== start);
+          const oldest = [...this.surfaces.keys()].find(key => key !== current && key !== target);
           if (oldest === undefined) break;
           disposeSurfaces(this.surfaces.get(oldest)!.cache); this.surfaces.delete(oldest);
         }
@@ -1364,7 +1364,8 @@ export class PdfReader implements ReaderAdapter {
         return spread;
       } catch (error) { disposeSurfaces(cache); throw error; }
     };
-    const outgoing = shared || await capture(current), incoming = await capture(target);
+    // The destination can render while the current sheet is being encoded.
+    const [outgoing, incoming] = await Promise.all([shared ?? capture(current), capture(target)]);
     return { outgoing, incoming, commit: () => this.goTo(String(target + 1)), dispose() {} };
   }
 

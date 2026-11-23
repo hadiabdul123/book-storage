@@ -25,7 +25,7 @@ interface FlipEngine {
   };
 }
 type Realm = { frame: HTMLIFrameElement; engine: FlipEngine; clock: ReturnType<typeof animationClock>; key: string; flip?: (page: number) => void; state?: (state: string) => void };
-type Stage = { engine: FlipEngine; point: (p: TurnPoint) => TurnPoint; release: () => void; finishDrag: (start: TurnPoint, end: TurnPoint, velocity?: number) => void; done: Promise<boolean>; cancel: () => void };
+type Stage = { engine: FlipEngine; activate: () => void; point: (p: TurnPoint) => TurnPoint; release: () => void; finishDrag: (start: TurnPoint, end: TurnPoint, velocity?: number) => void; done: Promise<boolean>; cancel: () => void };
 function completesDrag(direction: TurnDirection, start: TurnPoint, end: TurnPoint, width: number, velocity: number) {
   const distance = direction === "next" ? start.x - end.x : end.x - start.x;
   return distance > width * .45 || (distance > width * .3 && velocity > width * .8);
@@ -53,6 +53,7 @@ export class PageTurn {
   private dragPoint?: TurnPoint;
   private stage?: Stage;
   private preparing?: AbortController;
+  private warmStage?: { preview: TurnPreview; controller: AbortController; ready: Promise<Stage | undefined> };
   private realm?: Realm;
   private cache = new Map<TurnDirection, Promise<TurnPreview | null>>();
   private outgoing?: TurnSpread;
@@ -68,6 +69,7 @@ export class PageTurn {
     if (this.committing) return;
     this.revision++;
     this.preparing?.abort();
+    this.cancelWarmStage();
     this.stage?.cancel();
     this.stage = undefined;
     clearTimeout(this.timer);
@@ -82,10 +84,37 @@ export class PageTurn {
     if (this.source.canWarm?.() === false) { this.timer = setTimeout(() => void this.warm(), 800); return; }
     const revision = this.revision;
     const next = await this.preview("next");
+    if (next && !this.busy && !this.disposed && revision === this.revision && !this.warmStage) {
+      const controller = new AbortController();
+      const ready = this.createStage(next, "next", revision, controller.signal).catch(() => undefined);
+      this.warmStage = { preview: next, controller, ready };
+    }
     // Touch devices keep two PDF snapshots. Warming both neighbours would
     // revoke the forward page's image while its preview is still cached.
     if (!this.busy && !this.disposed && revision === this.revision && (!next || !matchMedia("(pointer:coarse)").matches))
       await this.preview("previous");
+  }
+  private cancelWarmStage() {
+    const warm = this.warmStage;
+    if (!warm) return;
+    this.warmStage = undefined;
+    warm.controller.abort();
+    void warm.ready.then(stage => stage?.cancel());
+  }
+  private async stageFor(preview: TurnPreview, direction: TurnDirection, revision: number, signal: AbortSignal) {
+    const warm = this.warmStage;
+    let stage: Stage | undefined;
+    if (warm?.preview === preview) {
+      stage = await abortable(warm.ready, signal);
+      if (this.warmStage === warm) this.warmStage = undefined;
+    } else if (warm) {
+      this.cancelWarmStage();
+      await abortable(warm.ready, signal);
+    }
+    if (!stage) stage = await this.createStage(preview, direction, revision, signal);
+    if (signal.aborted || revision !== this.revision) { stage?.cancel(); return; }
+    stage?.activate();
+    return stage;
   }
   private preview(direction: TurnDirection) {
     let value = this.cache.get(direction);
@@ -142,7 +171,9 @@ export class PageTurn {
         if (sameLocation()) await fallback();
         return;
       }
-      const stage = await this.createStage(preview, direction, revision, controller.signal);
+      clearTimeout(setupTimer);
+      setupTimer = setTimeout(() => controller.abort(), 1500);
+      const stage = await this.stageFor(preview, direction, revision, controller.signal);
       clearTimeout(setupTimer);
       if (!stage) { if (sameLocation()) await fallback(); return; }
       stage.release();
@@ -160,13 +191,14 @@ export class PageTurn {
   }
   private async createStage(preview: TurnPreview, direction: TurnDirection, revision: number, signal: AbortSignal): Promise<Stage | undefined> {
     const { width, height, columns } = preview.outgoing;
-    const box = this.source.bounds(), shell = this.host.closest(".reader-shell") as HTMLElement;
+    let box = this.source.bounds();
+    const shell = this.host.closest(".reader-shell") as HTMLElement;
     const shellBox = shell.getBoundingClientRect();
     const key = `${width}:${height}:${columns}`;
     if (this.realm?.key !== key) this.disposeRealm();
     let realm = this.realm;
     const frame = realm?.frame || document.createElement("iframe");
-    frame.className = "paper-turn-stage";
+    frame.className = "paper-turn-realm";
     frame.setAttribute("aria-hidden", "true"); frame.tabIndex = -1;
     // This realm runs only the bundled renderer. Book copies inside it keep
     // their own script-disabled sandbox and the sanitized chapter CSP.
@@ -209,6 +241,7 @@ export class PageTurn {
       });
       engine.loadFromHTML((direction === "next" ? [...preview.outgoing.leaves, ...preview.incoming.leaves] : [...preview.incoming.leaves, ...preview.outgoing.leaves]).map(page => page.cloneNode(true) as HTMLElement));
       await abortable(initialized, signal);
+      if (signal.aborted || this.disposed || revision !== this.revision) { clock.destroy(); frame.remove(); return; }
       realm = { frame, engine, clock, key };
       engine.on("flip", event => realm!.flip?.(event.data));
       engine.on("changeState", event => realm!.state?.(event.data));
@@ -248,6 +281,14 @@ export class PageTurn {
       realm!.flip = page => { moved = page === (direction === "next" ? columns : 0); };
       realm!.state = state => { this.host.dataset.pageTurnState = state; if (released && state === "read") settle(moved); };
       const stage: Stage = { engine, point: p => ({ x: p.x - box.left, y: p.y - box.top }), done,
+        activate: () => {
+          box = this.source.bounds();
+          const shellBox = shell.getBoundingClientRect();
+          Object.assign(frame.style, { left: `${box.left - shellBox.left}px`, top: `${box.top - shellBox.top}px`, visibility: "visible" });
+          frame.className = "paper-turn-stage";
+          this.stage = stage;
+          clock.resume();
+        },
         release: () => { released = true; watchdog = setTimeout(() => settle(moved), 1600); },
         finishDrag: (start, end, velocity = 0) => {
           if (released) return;
@@ -276,13 +317,12 @@ export class PageTurn {
           const reusable = settled && this.host.dataset.pageTurnState === "read";
           settle(false); clock.pause(); realm!.flip = undefined; realm!.state = undefined;
           frame.className = "paper-turn-realm"; frame.style.visibility = "hidden";
-          if (!reusable) this.disposeRealm();
+          if (!reusable && this.realm === realm) this.disposeRealm();
         },
       };
       if (this.disposed || revision !== this.revision) { stage.cancel(); return; }
-      this.stage = stage; frame.style.visibility = "visible"; clock.resume();
       return stage;
-    } catch (error) { this.disposeRealm(); frame.remove(); throw error; }
+    } catch (error) { if (this.realm === realm) this.disposeRealm(); frame.remove(); throw error; }
   }
   private disposeRealm() { this.realm?.clock.destroy(); this.realm?.frame.remove(); this.realm = undefined; }
   bind(root: HTMLElement | Document, toViewport: (point: TurnPoint) => TurnPoint = p => p) {
@@ -328,7 +368,7 @@ export class PageTurn {
       try {
         const preview = await abortable(this.preview(p.direction), controller.signal);
         if (!preview || p.cancelled || revision !== this.revision || this.disposed) return;
-        const stage = await this.createStage(preview, p.direction, revision, controller.signal);
+        const stage = await this.stageFor(preview, p.direction, revision, controller.signal);
         if (!stage || p.cancelled) { stage?.cancel(); return; }
         stage.engine.startUserTouch(stage.point(p.start));
         stage.engine.userMove(stage.point({ x: p.start.x + (p.direction === "next" ? -8 : 8), y: p.start.y }), true);

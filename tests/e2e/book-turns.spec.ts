@@ -238,7 +238,7 @@ test("automatic turns finish when hidden preview animation clocks are paused", a
     const native = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = callback => {
       const frame = window.frameElement;
-      if (!frame?.classList.contains("paper-turn-stage") || getComputedStyle(frame).visibility !== "hidden") return native(callback);
+      if (!frame?.matches(".paper-turn-stage,.paper-turn-realm") || getComputedStyle(frame).visibility !== "hidden") return native(callback);
       // Model browsers that defer a hidden iframe's RAF until it is visible.
       const observer = new MutationObserver(() => {
         if (getComputedStyle(frame).visibility === "hidden") return;
