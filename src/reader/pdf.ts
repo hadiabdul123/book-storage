@@ -53,6 +53,7 @@ type PageState = {
   page?: PDFPageProxy;
   original: PageViewport;
   loaded: boolean;
+  textAbort?: AbortController;
   rendering?: Promise<void>;
   task?: RenderTask;
   textTask?: { render: () => Promise<unknown>; cancel: () => unknown };
@@ -214,7 +215,7 @@ export class PdfReader implements ReaderAdapter {
       else if (navigation && anchor && !signal.aborted) { this.host.dataset.navigation = this.layout.navigation; await this.goTo(anchor, signal); }
     }, () => {
       if (this.layingOut) this.forceView = true;
-      for (const page of this.pages) { page.generation++; page.task?.cancel(); page.textTask?.cancel(); page.renderAbort?.abort(); }
+      for (const page of this.pages) { page.generation++; page.task?.cancel(); page.renderAbort?.abort(); }
     });
     this.turn = new PageTurn(host, {
       enabled: () => this.layout.navigation === "paginated" && this.effect !== "none" && this.zoom <= 1 && !this.drawing && !this.textBoxMode && !this.region && !this.layingOut && !this.host.classList.contains("pdf-zooming"),
@@ -353,7 +354,8 @@ export class PdfReader implements ReaderAdapter {
     this.host.addEventListener("click", this.click);
     this.host.addEventListener("keydown", this.keyDown);
     document.addEventListener("keydown", this.escapeRegion);
-    await this.render(this.pages[this.current - 1]);
+    if (this.layout.navigation === "paginated") await this.goTo(String(this.current));
+    else await this.render(this.pages[this.current - 1]);
     if (this.disposed) return;
     this.onScroll();
     this.hostWidth = this.host.clientWidth;
@@ -509,13 +511,18 @@ export class PdfReader implements ReaderAdapter {
     finally { this.preloading = false; this.scheduleRender(); }
   }
   private render(state: PageState): Promise<void> {
-    if (state.loaded || this.disposed) return Promise.resolve();
+    if (this.disposed) return Promise.resolve();
+    if (state.loaded) {
+      const canvas = state.element.querySelector("canvas");
+      const context = canvas?.getContext("2d");
+      if (canvas?.width && canvas.height && context && !context.isContextLost?.()) return Promise.resolve();
+      state.loaded = false;
+    }
     return state.rendering ??= this.paintPage(state).finally(() => { state.rendering = undefined; });
   }
   private async paintPage(state: PageState) {
     const controller = new AbortController(); state.renderAbort = controller;
     const generation = state.generation;
-    let layer: HTMLDivElement | undefined;
     try {
       if (!state.page) {
         const page = await abortable(this.pdf.getPage(state.n), controller.signal);
@@ -562,49 +569,82 @@ export class PdfReader implements ReaderAdapter {
         }
       }
       if (this.disposed || generation !== state.generation) return;
-      layer = document.createElement("div");
-      layer.className = "textLayer";
-      layer.style.visibility = "hidden";
-      state.element.append(layer);
-      const text = await abortable(pageText(this.book, state.page), controller.signal);
-      if (this.disposed || generation !== state.generation) return;
+      this.cancelPageText(state);
+      state.element.querySelectorAll("canvas,.textLayer").forEach(old => old.remove());
+      state.element.prepend(canvas);
+      state.loaded = true;
+      canvas.addEventListener("contextlost", () => {
+        if (this.disposed || canvas.parentElement !== state.element) return;
+        state.loaded = false;
+        this.clearSurfaces();
+        this.turn.invalidate();
+        this.queueRender(state);
+      }, { once: true });
+      this.drawPage(state);
+      this.drawInk(state);
+      this.drawTextBoxes(state);
+      const textAbort = new AbortController();
+      state.textAbort = textAbort;
+      void this.prepareTextLayer(state, canvas, textAbort).catch(error => {
+        if (!this.disposed && !textAbort.signal.aborted) this.events.onError("Could not prepare selectable text: " + error.message);
+      });
+      if (this.columns === 2 && !this.margins.has(state.n)) this.detectMargins(state, canvas);
+    } catch (error) {
+      if (!this.disposed && generation === state.generation) throw error;
+    } finally {
+      state.task = undefined;
+      state.renderAbort = undefined;
+    }
+  }
+  private cancelPageText(state: PageState) {
+    state.textAbort?.abort();
+    state.textTask?.cancel();
+    state.textAbort = undefined;
+    state.textTask = undefined;
+  }
+  private async prepareTextLayer(state: PageState, canvas: HTMLCanvasElement, controller: AbortController) {
+    const page = state.page!, viewport = state.viewport;
+    const layer = document.createElement("div");
+    layer.className = "textLayer";
+    try {
+      const text = await abortable(pageText(this.book, page), controller.signal);
+      controller.signal.throwIfAborted();
       if (this.printFace !== "original") {
         // Cached text can belong to another PDF.js document instance. The active
         // instance owns the font objects used to validate printed body text.
         try {
-          const native = await state.page.getTextContent();
-          await applyPrintFace(canvas, state.page, state.viewport, native, this.printFace, this.lib.OPS, controller.signal);
+          const native = await page.getTextContent();
+          await applyPrintFace(canvas, page, viewport, native, this.printFace, this.lib.OPS, controller.signal);
+          if (canvas.dataset.printFace && !controller.signal.aborted) {
+            this.clearSurfaces();
+            this.turn.invalidate();
+          }
         } catch { /* A print preview is optional. Keep the rendered PDF available. */ }
-        if (controller.signal.aborted || this.disposed || generation !== state.generation) return;
+        controller.signal.throwIfAborted();
       }
+      layer.style.visibility = "hidden";
+      state.element.append(layer);
       state.textTask = new this.lib.TextLayer({
         textContentSource: text,
         container: layer,
-        viewport: state.viewport,
+        viewport,
       });
       await state.textTask!.render();
-      if (this.disposed || generation !== state.generation) { layer.remove(); return; }
-      state.element.querySelectorAll("canvas,.textLayer").forEach(old => { if (old !== layer) old.remove(); });
+      controller.signal.throwIfAborted();
       layer.style.visibility = "";
-      state.element.prepend(canvas);
-      if (this.columns === 2 && !this.margins.has(state.n)) this.detectMargins(state, canvas);
       state.hasText = hasPageText(text);
       if (!state.hasText) {
         await this.loadOcrCache(state);
-        if (this.disposed || generation !== state.generation) return;
+        controller.signal.throwIfAborted();
         this.renderOcr(state);
       }
-      state.loaded = true;
-      this.drawPage(state);
-      this.drawInk(state);
-      this.drawTextBoxes(state);
       this.scheduleRecognition();
-    } catch (error) {
-      if (!this.disposed && generation === state.generation) throw error;
     } finally {
-      if (layer?.style.visibility === "hidden") layer.remove();
-      state.textTask = undefined;
-      state.renderAbort = undefined;
+      if (layer.style.visibility === "hidden") layer.remove();
+      if (state.textAbort === controller) {
+        state.textAbort = undefined;
+        state.textTask = undefined;
+      }
     }
   }
   private async loadOcrCache(state: PageState) {
@@ -879,12 +919,20 @@ export class PdfReader implements ReaderAdapter {
       // A logical touch range needs its text nodes just as native selection does.
       if (!this.hasSelection())
         for (const p of this.pages)
-          if (p.loaded && Math.abs(p.n - state.n) > 5 && !this.nearbyPages.has(p)) {
+          if (p.loaded && !this.canRetainPage(p, state.n) && !this.nearbyPages.has(p)) {
+            this.cancelPageText(p);
+            const canvas = p.element.querySelector("canvas");
+            if (canvas) canvas.width = canvas.height = 0;
             p.element.replaceChildren();
             p.loaded = false;
           }
     }, 200);
   };
+  private canRetainPage(page: PageState, current: number) {
+    if (this.layout.navigation === "paginated" && matchMedia("(pointer:coarse)").matches)
+      return Math.abs(Math.floor((page.n - 1) / this.columns) - Math.floor((current - 1) / this.columns)) <= 1;
+    return Math.abs(page.n - current) <= 5;
+  }
   private drawPage(state: PageState) {
     const hasNote = this.marks.some(
       (a) =>
@@ -1171,7 +1219,7 @@ export class PdfReader implements ReaderAdapter {
       for (const p of this.pages) {
         p.generation++;
         p.task?.cancel();
-        p.textTask?.cancel(); p.renderAbort?.abort();
+        this.cancelPageText(p); p.renderAbort?.abort();
         if (p.rendering) await p.rendering;
         p.loaded = false;
         // Only visible old bitmaps are needed during the handoff.
@@ -1715,6 +1763,7 @@ export class PdfReader implements ReaderAdapter {
     this.inkLayers.forEach(layer => layer.binding.destroy()); this.inkLayers.clear();
     this.turn.destroy(); this.clearSurfaces();
     this.disposed = true;
+    this.pages.forEach(page => this.cancelPageText(page));
     this.view?.destroy();
     for (const name of ["touchstart", "touchend", "touchcancel"] as const) this.host.removeEventListener(name, this.touchPause, true);
     clearTimeout(this.renderTimer); this.renderQueue.clear();

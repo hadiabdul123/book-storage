@@ -152,7 +152,12 @@ export class PageTurn {
     const startLocation = this.source.location();
     const sameLocation = () => !this.disposed && this.selectionRevision === selectionRevision && this.source.location() === startLocation;
     let navigating = false;
-    const fallback = () => { navigating = true; return navigate(); };
+    const fallback = () => {
+      navigating = true;
+      this.stage?.cancel();
+      this.stage = undefined;
+      return navigate();
+    };
     this.host.dataset.pageTurning = direction;
     const controller = new AbortController();
     this.preparing = controller;
@@ -167,8 +172,7 @@ export class PageTurn {
         if (sameLocation()) await fallback();
         return;
       }
-      clearTimeout(setupTimer);
-      setupTimer = setTimeout(() => controller.abort(), 1500);
+      // Preview capture and stage setup share the same cold-turn budget.
       const stage = await this.stageFor(preview, direction, revision, controller.signal);
       clearTimeout(setupTimer);
       if (!stage) { if (sameLocation()) await fallback(); return; }

@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import path from "node:path";
 import { clickTool, observePaperTurns } from "./controls";
 import { numberedPdf } from "../helpers/numbered-pdf";
+import { scanPdf } from "../helpers/scanned-pdf";
 
 async function open(page: Page, format = "pdf", beforeOpen?: () => Promise<void>) {
   await page.goto("/");
@@ -103,6 +104,82 @@ test("two-page spreads keep pairs and an odd final blank without counting a new 
   await clickTool(page, "Previous page");
   await expect(page.locator(".reader-progress")).toContainText("Page 1");
 });
+for (const scanned of [false, true]) for (const effect of ["none", "curl"] as const) {
+  test(`Android PDF swipes show the printed page with ${effect} turns and ${scanned ? "scanned" : "native"} text`, async ({ page, browserName, isMobile }) => {
+    test.skip(browserName !== "chromium" || !isMobile);
+    await page.goto("/");
+    const buffer = scanned ? await scanPdf(page, false, 3) : numberedPdf(3);
+    await page.locator("input[type=file]").setInputFiles({ name: "Swipe.pdf", mimeType: "application/pdf", buffer });
+    await expect(page.locator(".book-card")).toHaveCount(1);
+    await page.evaluate(async effect => {
+      const { list } = await import(/* @vite-ignore */ "/src/db.ts");
+      const { writeDeviceReading } = await import(/* @vite-ignore */ "/src/deviceReading.ts");
+      await writeDeviceReading((await list("book"))[0].id, { swipeToTurn: true, pageTurnEffect: effect, pdfLayout: { columns: 1, fit: "page", navigation: "paginated" } });
+    }, effect);
+    // Hold the selection layer on page two. Navigation must still publish its bitmap.
+    await page.evaluate(async () => {
+      const { PdfReader } = await import(/* @vite-ignore */ "/src/reader/pdf.ts");
+      const proto = PdfReader.prototype as any, prepare = proto.prepareTextLayer;
+      const gate = new Promise<void>(resolve => { (window as any).releasePdfText = resolve; });
+      proto.prepareTextLayer = async function(...args: any[]) {
+        if (args[0].n === 2) await gate;
+        return prepare.apply(this, args);
+      };
+    });
+    await page.locator(".book-cover-link").click();
+    await expect(page.locator(".reader-shell")).toHaveAttribute("data-loading", "false");
+    const session = await page.context().newCDPSession(page);
+    const visible = page.locator(".pdf-page:visible").first();
+    async function swipe(forward: boolean) {
+      const box = (await visible.boundingBox())!;
+      const y = box.y + box.height * .52;
+      const point = (fraction: number) => [{ x: box.x + box.width * (forward ? 1 - fraction : fraction), y }];
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point(.2) });
+      for (const x of [.24, .32, .42, .55, .7]) await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(x) });
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    }
+    async function printedText(n: number) {
+      await expect(page.locator(".reader-progress")).toContainText("Page " + n);
+      await expect(page.locator(".paper-turn-stage")).toHaveCount(0);
+      const box = (await visible.boundingBox())!;
+      // Capture the composited screen, including any sheet covering the canvas.
+      const png = await page.screenshot({ scale: "css", clip: { x: Math.round(box.x + box.width * .08),
+        y: Math.round(box.y + box.height * .065), width: Math.round(box.width * .6), height: Math.round(box.height * .14) } });
+      return page.evaluate(async data => {
+        const image = new Image(); image.src = "data:image/png;base64," + data; await image.decode();
+        const c = document.createElement("canvas"); c.width = image.width; c.height = image.height;
+        const ctx = c.getContext("2d")!; ctx.drawImage(image, 0, 0);
+        const pixels = ctx.getImageData(0, 0, c.width, c.height).data;
+        let ink = "";
+        for (let i = 0; i < pixels.length; i += 4) ink += pixels[i] < 100 ? "1" : "0";
+        return ink;
+      }, png.toString("base64"));
+    }
+    await swipe(true);
+    const second = await printedText(2);
+    expect(second.match(/1/g)?.length ?? 0).toBeGreaterThan(40);
+    await page.evaluate(() => (window as any).releasePdfText());
+    if (!scanned) await expect(visible.locator(".textLayer")).toHaveText("Page 2");
+    await swipe(true);
+    const third = await printedText(3);
+    expect(third.match(/1/g)?.length ?? 0).toBeGreaterThan(40);
+    if (!scanned) expect(third === second).toBe(false);
+    // Simulate losing a cached surface while the reader still remembers loading it.
+    await page.locator('.pdf-page[data-page="2"] canvas').evaluate(canvas => canvas.remove());
+    await swipe(false);
+    expect((await printedText(2)) === second).toBe(true);
+    await page.goto("/#/");
+    await page.locator(".book-cover-link").click();
+    await expect(page.locator(".reader-shell")).toHaveAttribute("data-loading", "false");
+    expect((await printedText(2)) === second).toBe(true);
+    await visible.locator("canvas").evaluate((canvas: HTMLCanvasElement) => {
+      canvas.width = 0;
+      canvas.dispatchEvent(new Event("contextlost"));
+    });
+    await expect.poll(async () => (await printedText(2)) === second).toBe(true);
+    await session.detach();
+  });
+}
 test("native Android touch can hold and cancel a fold without a second swipe navigation", async ({ page, browserName, isMobile }) => {
   test.skip(browserName !== "chromium" || !isMobile);
   await open(page);
