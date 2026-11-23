@@ -1512,7 +1512,7 @@ export class PdfReader implements ReaderAdapter {
     this.pages.filter(p => p.loaded).forEach(p => this.drawInk(p));
   }
   configureTextBoxes(boxes: PdfTextBox[], active: boolean, editing?: string) {
-    const changed = boxes !== this.textBoxes;
+    const changed = boxes !== this.textBoxes && JSON.stringify(boxes) !== JSON.stringify(this.textBoxes);
     if (!changed && active === this.textBoxMode && editing === this.editingBox) return;
     this.textBoxMode = active;
     this.host.classList.toggle("pdf-text-box-mode", active);

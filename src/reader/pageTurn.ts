@@ -120,18 +120,14 @@ export class PageTurn {
     let value = this.cache.get(direction);
     if (!value) {
       const revision = this.revision;
-      let expired = false, timer: ReturnType<typeof setTimeout> | undefined;
-      const prepared = this.source.prepare(direction, this.outgoing).then(preview => {
-        if (expired) { preview?.dispose(); return null; }
-        return preview;
-      });
-      const deadline = new Promise<null>(resolve => { timer = setTimeout(() => { expired = true; resolve(null); }, 2500); });
-      value = Promise.race([prepared, deadline]).then(preview => {
+      // Buttons have their own deadline and a drag can abort on release. A
+      // shared snapshot must stay usable while the reader is holding the edge.
+      value = this.source.prepare(direction, this.outgoing).then(preview => {
         if (this.disposed || revision !== this.revision) { preview?.dispose(); return null; }
         if (preview) this.outgoing = preview.outgoing;
         else this.cache.delete(direction);
         return preview;
-      }).catch(error => { if (revision === this.revision) this.cache.delete(direction); console.warn("Paper turn prepare unavailable", error); return null; }).finally(() => clearTimeout(timer));
+      }).catch(error => { if (revision === this.revision) this.cache.delete(direction); console.warn("Paper turn prepare unavailable", error); return null; });
       this.cache.set(direction, value);
     }
     return value;
@@ -359,15 +355,12 @@ export class PageTurn {
         if (e.pointerType === "mouse" && !press.onText) e.preventDefault();
       }
     };
-    const start = async (p: Press) => {
-      this.busy = true;
-      const revision = this.revision;
-      this.host.dataset.pageTurning = p.direction;
+    const fold = async (p: Press, revision: number) => {
       const controller = new AbortController();
       this.preparing = controller;
       try {
         const preview = await abortable(this.preview(p.direction), controller.signal);
-        if (!preview || p.cancelled || revision !== this.revision || this.disposed) return;
+        if (!preview || p.cancelled || revision !== this.revision || this.disposed || !allowed()) return;
         const stage = await this.stageFor(preview, p.direction, revision, controller.signal);
         if (!stage || p.cancelled) { stage?.cancel(); return; }
         stage.engine.startUserTouch(stage.point(p.start));
@@ -376,7 +369,20 @@ export class PageTurn {
         if (p.released) stage.finishDrag(p.start, p.latest, p.velocity);
         if (await stage.done) { p.committed = true; await this.commit(preview); }
       } catch (error) { if (!controller.signal.aborted) console.warn("Paper turn drag unavailable", error); }
-      finally { this.preparing = undefined; this.finish(); }
+      finally { this.preparing = undefined; }
+    };
+    const start = async (p: Press) => {
+      this.busy = true;
+      this.host.dataset.pageTurning = p.direction;
+      try {
+        do {
+          const revision = this.revision;
+          await fold(p, revision);
+          if (revision === this.revision) break;
+          // If a fit invalidated the snapshot, continue the same held gesture
+          // at the latest pointer position once the replacement layout is ready.
+        } while (!this.disposed && !p.cancelled && !p.released && this.source.location() === p.location);
+      } finally { this.finish(); }
     };
     const move = (event: Event) => {
       const e = event as PointerEvent, p = press;

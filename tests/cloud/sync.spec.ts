@@ -316,6 +316,7 @@ test("two devices transfer original bytes, notes, bookmarks and offline access",
       .toBe(true);
     await second.evaluate(() => window.dispatchEvent(new Event("focus")));
     await second.getByRole("button", { name: "Close panel" }).click();
+    await expect(second.locator(".reader-panel")).toHaveCount(0);
     await clickTool(second, "Page notes");
     await expect(
       second.getByRole("textbox", { name: "Notebook for page 1", exact: true }),

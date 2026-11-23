@@ -328,6 +328,27 @@ test("releasing a full edge drag turns once even when the curl preview stalls", 
   await expect(page.locator(".reader-progress")).toContainText("Page 1");
 });
 
+test("a held edge still curls when its page snapshot arrives late", async ({ page }) => {
+  await open(page, "pdf", () => page.evaluate(async () => {
+    const { PdfReader } = await import(/* @vite-ignore */ "/src/reader/pdf.ts");
+    const proto = PdfReader.prototype as any, prepare = proto.prepareTurn;
+    const gate = new Promise<void>(resolve => { (window as any).finishTurnPreview = resolve; });
+    proto.prepareTurn = async function(...args: unknown[]) {
+      const preview = await prepare.apply(this, args);
+      await gate;
+      return preview;
+    };
+  }));
+  await drag(page, .20, false);
+  await expect(page.locator(".reader-host")).toHaveAttribute("data-page-turning", "next");
+  await page.waitForTimeout(2700); // Hold past the former shared snapshot deadline.
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+  await page.evaluate(() => (window as any).finishTurnPreview());
+  await expect(page.locator(".reader-host")).toHaveAttribute("data-page-turn-state", "user_fold");
+  await page.mouse.up();
+  await expect(page.locator(".reader-progress")).toContainText("Page 2");
+});
+
 test("mixed-size PDF turns rebuild previews for the current paper dimensions", async ({ page }) => {
   await page.goto("/");
   await page.locator("input[type=file]").setInputFiles({ name: "Mixed pages.pdf", mimeType: "application/pdf", buffer: numberedPdf(3, [[400, 600], [600, 400], [400, 600]]) });
