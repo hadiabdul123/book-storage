@@ -1,4 +1,5 @@
 import { animationClock } from "./animationClock";
+import { abortable } from "./viewIntent";
 import flipScript from "page-flip/dist/js/page-flip.browser.js?url";
 import { waitForSurfaces, type TurnDirection, type TurnPoint, type TurnPreview, type TurnSpread } from "./turnSurfaces";
 import "../pageTurn.css";
@@ -25,13 +26,17 @@ interface FlipEngine {
 }
 type Realm = { frame: HTMLIFrameElement; engine: FlipEngine; clock: ReturnType<typeof animationClock>; key: string; flip?: (page: number) => void; state?: (state: string) => void };
 type Stage = { engine: FlipEngine; point: (p: TurnPoint) => TurnPoint; release: () => void; finishDrag: (start: TurnPoint, end: TurnPoint, velocity?: number) => void; done: Promise<boolean>; cancel: () => void };
+function completesDrag(direction: TurnDirection, start: TurnPoint, end: TurnPoint, width: number, velocity: number) {
+  const distance = direction === "next" ? start.x - end.x : end.x - start.x;
+  return distance > width * .45 || (distance > width * .3 && velocity > width * .8);
+}
 export type TurnSource = {
   enabled: () => boolean;
   canDrag: () => boolean;
   canWarm?: () => boolean;
   canTap?: () => boolean;
   tapBounds?: () => DOMRect;
-  navigate?: (direction: TurnDirection) => Promise<void>;
+  navigate?: (direction: TurnDirection, animate?: boolean) => Promise<void>;
   bounds: () => DOMRect;
   location: () => string;
   prepare: (direction: TurnDirection, outgoing?: TurnSpread) => Promise<TurnPreview | null>;
@@ -47,6 +52,7 @@ export class PageTurn {
   private selectionRevision = 0;
   private dragPoint?: TurnPoint;
   private stage?: Stage;
+  private preparing?: AbortController;
   private realm?: Realm;
   private cache = new Map<TurnDirection, Promise<TurnPreview | null>>();
   private outgoing?: TurnSpread;
@@ -61,6 +67,7 @@ export class PageTurn {
   invalidate() {
     if (this.committing) return;
     this.revision++;
+    this.preparing?.abort();
     this.stage?.cancel();
     this.stage = undefined;
     clearTimeout(this.timer);
@@ -73,9 +80,12 @@ export class PageTurn {
   private async warm() {
     if (this.busy || this.disposed || !this.source.enabled() || !this.motion()) return;
     if (this.source.canWarm?.() === false) { this.timer = setTimeout(() => void this.warm(), 800); return; }
+    const revision = this.revision;
     const next = await this.preview("next");
-    if (next && !this.realm && !this.busy && !this.disposed) await this.createStage(next, "next", this.revision, true).catch(() => {});
-    if (!this.busy && !this.disposed) await this.preview("previous");
+    // Touch devices keep two PDF snapshots. Warming both neighbours would
+    // revoke the forward page's image while its preview is still cached.
+    if (!this.busy && !this.disposed && revision === this.revision && (!next || !matchMedia("(pointer:coarse)").matches))
+      await this.preview("previous");
   }
   private preview(direction: TurnDirection) {
     let value = this.cache.get(direction);
@@ -109,7 +119,7 @@ export class PageTurn {
     delete this.host.dataset.pageTurnState;
     this.invalidate();
   }
-  async run(direction: TurnDirection, navigate: () => Promise<boolean | void>) {
+  async run(direction: TurnDirection, navigate: () => Promise<boolean | void>, animate = true) {
     if (this.busy || this.disposed) return;
     this.busy = true;
     const revision = this.revision;
@@ -119,30 +129,36 @@ export class PageTurn {
     let navigating = false;
     const fallback = () => { navigating = true; return navigate(); };
     this.host.dataset.pageTurning = direction;
+    const controller = new AbortController();
+    this.preparing = controller;
+    let setupTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (!this.source.enabled() || !this.motion()) { await fallback(); return; }
-      const preview = await this.preview(direction);
+      if (!animate || !this.source.enabled() || !this.motion()) { await fallback(); return; }
+      // A cold or stalled visual effect must not hold a button/key turn hostage.
+      setupTimer = setTimeout(() => controller.abort(), 650);
+      const preview = await abortable(this.preview(direction), controller.signal);
       if (this.disposed) return;
       if (revision !== this.revision || !preview) {
         if (sameLocation()) await fallback();
         return;
       }
-      const stage = await this.createStage(preview, direction, revision);
+      const stage = await this.createStage(preview, direction, revision, controller.signal);
+      clearTimeout(setupTimer);
       if (!stage) { if (sameLocation()) await fallback(); return; }
-      if (direction === "next") stage.engine.flipNext("bottom"); else stage.engine.flipPrev("bottom");
       stage.release();
+      if (direction === "next") stage.engine.flipNext("bottom"); else stage.engine.flipPrev("bottom");
       if (await stage.done) { if (sameLocation()) { navigating = true; await this.commit(preview); } }
       // A layout refresh may discard a preview after the user requested a
       // button/key turn. Complete that intent once if its starting location is
       // still current. An explicit jump elsewhere supersedes the old request.
       else if (sameLocation()) await fallback();
     } catch (error) {
-      console.warn("Paper turn unavailable", error);
+      if (!controller.signal.aborted) console.warn("Paper turn unavailable", error);
       if (navigating) throw error;
       if (sameLocation()) await fallback();
-    } finally { this.finish(); }
+    } finally { clearTimeout(setupTimer); this.preparing = undefined; this.finish(); }
   }
-  private async createStage(preview: TurnPreview, direction: TurnDirection, revision: number, priming = false): Promise<Stage | undefined> {
+  private async createStage(preview: TurnPreview, direction: TurnDirection, revision: number, signal: AbortSignal): Promise<Stage | undefined> {
     const { width, height, columns } = preview.outgoing;
     const box = this.source.bounds(), shell = this.host.closest(".reader-shell") as HTMLElement;
     const shellBox = shell.getBoundingClientRect();
@@ -164,7 +180,7 @@ export class PageTurn {
     frame.srcdoc = '<!doctype html><html><head></head><body><div id="book"></div></body></html>';
     shell.append(frame);
     try {
-      await loaded;
+      await abortable(loaded, signal);
       if (this.disposed || revision !== this.revision) { frame.remove(); return; }
       const doc = frame.contentDocument!;
       const clock = animationClock(window.requestAnimationFrame.bind(window), window.cancelAnimationFrame.bind(window), () => performance.now(), () => {
@@ -177,13 +193,13 @@ export class PageTurn {
       style.textContent = `html,body{margin:0;width:100%;height:100%;overflow:hidden}#book{width:100%;height:100%}.turn-leaf{position:relative;overflow:hidden;background:${getComputedStyle(shell).getPropertyValue("--page-bg") || "#f4ecd9"}}.turn-leaf iframe{border:0;pointer-events:none}.turn-leaf img{max-width:none}`;
       style.textContent += pdfPaperStyles;
       doc.head.append(style);
-      await new Promise<void>((resolve, reject) => {
+      await abortable(new Promise<void>((resolve, reject) => {
         const script = doc.createElement("script");
         const timer = setTimeout(() => reject(new Error("Page turn unavailable")), 2500);
         script.onload = () => { clearTimeout(timer); resolve(); };
         script.onerror = () => { clearTimeout(timer); reject(new Error("Page turn unavailable")); };
         script.src = new URL(flipScript, location.href).href; doc.head.append(script);
-      });
+      }), signal);
       if (this.disposed || revision !== this.revision) { frame.remove(); return; }
       const Flip = (frame.contentWindow as unknown as { St: { PageFlip: new (element: HTMLElement, settings: object) => FlipEngine } }).St.PageFlip;
       const engine = new Flip(doc.getElementById("book")!, { width, height, size: "fixed", autoSize: false, usePortrait: columns === 1, showCover: false, startPage: direction === "next" ? 0 : columns, flippingTime: 400, drawShadow: true, maxShadowOpacity: .24, useMouseEvents: false, showPageCorners: false, disableFlipByClick: false });
@@ -192,7 +208,7 @@ export class PageTurn {
         engine.on("init", () => { clearTimeout(timer); resolve(); });
       });
       engine.loadFromHTML((direction === "next" ? [...preview.outgoing.leaves, ...preview.incoming.leaves] : [...preview.incoming.leaves, ...preview.outgoing.leaves]).map(page => page.cloneNode(true) as HTMLElement));
-      await initialized;
+      await abortable(initialized, signal);
       realm = { frame, engine, clock, key };
       engine.on("flip", event => realm!.flip?.(event.data));
       engine.on("changeState", event => realm!.state?.(event.data));
@@ -219,7 +235,7 @@ export class PageTurn {
       const background = appearance.getPropertyValue("--page-bg") || "#f4ecd9";
       doc.querySelectorAll<HTMLElement>(".turn-leaf").forEach(leaf => { leaf.style.background = background; });
       if (columns === 1 && direction === "next") engine.getPageCollection().getPages()[0].newTemporaryCopy();
-      await waitForSurfaces(doc);
+      await abortable(waitForSurfaces(doc), signal);
       // Hidden iframe animation clocks can pause completely (especially in
       // WebKit). The vendor's init event, rather than an iframe RAF, confirms
       // its initial orientation update before the preview becomes visible.
@@ -239,8 +255,7 @@ export class PageTurn {
           stage.release(); engine.userStop(stage.point(end), true);
           const controller = engine.getFlipController(), calculation = controller.getCalculation();
           if (!calculation) { settle(false); return; }
-          const distance = direction === "next" ? start.x - end.x : end.x - start.x;
-          const complete = distance > width * .45 || (distance > width * .3 && velocity > width * .8);
+          const complete = completesDrag(direction, start, end, width, velocity);
           // Pinned StPageFlip 2.0.7 exposes this JS method. Its default portrait
           // release commits every backward drag; choose a symmetric threshold
           // while continuing its animation from the exact held fold position.
@@ -265,7 +280,6 @@ export class PageTurn {
         },
       };
       if (this.disposed || revision !== this.revision) { stage.cancel(); return; }
-      if (priming) { settle(false); realm!.flip = undefined; realm!.state = undefined; clock.pause(); frame.className = "paper-turn-realm"; return stage; }
       this.stage = stage; frame.style.visibility = "visible"; clock.resume();
       return stage;
     } catch (error) { this.disposeRealm(); frame.remove(); throw error; }
@@ -273,7 +287,7 @@ export class PageTurn {
   private disposeRealm() { this.realm?.clock.destroy(); this.realm?.frame.remove(); this.realm = undefined; }
   bind(root: HTMLElement | Document, toViewport: (point: TurnPoint) => TurnPoint = p => p) {
     const doc = root.nodeType === 9 ? root as Document : root.ownerDocument!;
-    type Press = { id: number; pointerType: string; onText: boolean; start: TurnPoint; latest: TurnPoint; direction: TurnDirection; claimed: boolean; released: boolean; cancelled: boolean; at: number; sample: TurnPoint; sampleAt: number; velocity: number };
+    type Press = { id: number; pointerType: string; onText: boolean; start: TurnPoint; latest: TurnPoint; direction: TurnDirection; location: string; claimed: boolean; released: boolean; cancelled: boolean; committed?: boolean; pending?: Promise<void>; at: number; sample: TurnPoint; sampleAt: number; velocity: number };
     let press: Press | undefined, suppressUntil = 0;
     const cancel = () => { this.dragPoint = undefined; if (press) { press.cancelled = true; if (press.claimed) this.invalidate(); } press = undefined; };
     const onText = (x: number, y: number) => {
@@ -299,7 +313,7 @@ export class PageTurn {
       if (point.y < box.top || point.y > box.bottom || point.x < box.left || point.x > box.right) return;
       const direction = point.x >= box.right - 44 ? "next" : point.x <= box.left + 44 ? "previous" : undefined;
       if (direction) {
-        press = { id: e.pointerId, pointerType: e.pointerType, onText: e.pointerType === "mouse" && onText(e.clientX, e.clientY), start: point, latest: point, direction, claimed: false, released: false, cancelled: false, at: performance.now(), sample: point, sampleAt: performance.now(), velocity: 0 };
+        press = { id: e.pointerId, pointerType: e.pointerType, onText: e.pointerType === "mouse" && onText(e.clientX, e.clientY), start: point, latest: point, direction, location: this.source.location(), claimed: false, released: false, cancelled: false, at: performance.now(), sample: point, sampleAt: performance.now(), velocity: 0 };
         // The outer mouse grab must not create a native text range underneath
         // the fold. Touch long presses remain available until a drag is claimed.
         if (e.pointerType === "mouse" && !press.onText) e.preventDefault();
@@ -309,18 +323,20 @@ export class PageTurn {
       this.busy = true;
       const revision = this.revision;
       this.host.dataset.pageTurning = p.direction;
+      const controller = new AbortController();
+      this.preparing = controller;
       try {
-        const preview = await this.preview(p.direction);
+        const preview = await abortable(this.preview(p.direction), controller.signal);
         if (!preview || p.cancelled || revision !== this.revision || this.disposed) return;
-        const stage = await this.createStage(preview, p.direction, revision);
+        const stage = await this.createStage(preview, p.direction, revision, controller.signal);
         if (!stage || p.cancelled) { stage?.cancel(); return; }
         stage.engine.startUserTouch(stage.point(p.start));
         stage.engine.userMove(stage.point({ x: p.start.x + (p.direction === "next" ? -8 : 8), y: p.start.y }), true);
         stage.engine.userMove(stage.point(p.latest), true);
         if (p.released) stage.finishDrag(p.start, p.latest, p.velocity);
-        if (await stage.done) await this.commit(preview);
-      } catch (error) { console.warn("Paper turn drag unavailable", error); }
-      finally { this.finish(); }
+        if (await stage.done) { p.committed = true; await this.commit(preview); }
+      } catch (error) { if (!controller.signal.aborted) console.warn("Paper turn drag unavailable", error); }
+      finally { this.preparing = undefined; this.finish(); }
     };
     const move = (event: Event) => {
       const e = event as PointerEvent, p = press;
@@ -336,7 +352,7 @@ export class PageTurn {
         if (!allowed()) { cancel(); return; }
         p.claimed = true; (e.target as Element).setPointerCapture?.(e.pointerId);
         root.dispatchEvent(new Event("reader-page-turn-start", { bubbles: true }));
-        if (this.motion()) void start(p);
+        if (this.motion()) p.pending = start(p);
       }
       e.preventDefault();
       // Consume only the newest point immediately before the renderer draws,
@@ -360,11 +376,17 @@ export class PageTurn {
       }
       e.preventDefault();
       suppressUntil = performance.now() + 500;
-      if (!this.motion()) {
-        if (Math.abs(p.latest.x - p.start.x) > this.source.bounds().width / 3 && allowed()) {
-          void this.run(p.direction, async () => { const preview = await this.preview(p.direction); if (preview) await this.commit(preview); });
-        }
-      } else if (this.stage) this.stage.finishDrag(p.start, p.latest, performance.now() - p.sampleAt > 100 ? 0 : p.velocity);
+      const velocity = performance.now() - p.sampleAt > 100 ? 0 : p.velocity;
+      const width = this.source.bounds().width / (this.host.dataset.columns === "2" || this.host.dataset.bookSpread === "true" ? 2 : 1);
+      const selectionRevision = this.selectionRevision;
+      if (this.stage) this.stage.finishDrag(p.start, p.latest, velocity);
+      else this.preparing?.abort();
+      if (completesDrag(p.direction, p.start, p.latest, width, velocity)) {
+        void Promise.resolve(p.pending).then(() => {
+          if (!p.committed && !p.cancelled && !this.disposed && this.selectionRevision === selectionRevision && allowed() && this.source.location() === p.location)
+            return this.source.navigate?.(p.direction, false);
+        }).catch(error => console.warn("Edge turn unavailable", error));
+      }
     };
     const bindings: [string, EventListener][] = [["pointerdown", down], ["pointermove", move], ["pointerup", up], ["pointercancel", cancel]];
     const click = (e: Event) => { if (performance.now() < suppressUntil) { e.preventDefault(); e.stopImmediatePropagation(); } };

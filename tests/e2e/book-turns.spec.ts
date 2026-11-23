@@ -3,10 +3,11 @@ import path from "node:path";
 import { clickTool, observePaperTurns } from "./controls";
 import { numberedPdf } from "../helpers/numbered-pdf";
 
-async function open(page: Page, format = "pdf") {
+async function open(page: Page, format = "pdf", beforeOpen?: () => Promise<void>) {
   await page.goto("/");
   await page.locator("input[type=file]").setInputFiles(path.resolve(`tests/fixtures/${format === "pdf" ? "tracemonkey.pdf" : "alice.epub"}`));
   await expect(page.locator(".book-card")).toHaveCount(1);
+  await beforeOpen?.();
   await page.locator(".book-cover-link").click();
   await expect(page.locator(".reader-shell")).toHaveAttribute("data-loading", "false");
   await expect(page.locator(".reader-loading")).toHaveCount(0);
@@ -286,6 +287,46 @@ test("a keyboard page turn waits for a queued PDF fit instead of being lost", as
   await expect(page.locator('.pdf-page[data-page="2"] canvas')).toBeVisible();
 });
 
+
+test("a resumed PDF opens and turns both ways while a distant page is stalled", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("input[type=file]").setInputFiles({ name: "Long book.pdf", mimeType: "application/pdf", buffer: numberedPdf(40) });
+  await expect(page.locator(".book-cover-link")).toHaveCount(1);
+  await page.evaluate(async () => {
+    const { list, save } = await import(/* @vite-ignore */ "/src/db.ts");
+    const { writeDeviceReading } = await import(/* @vite-ignore */ "/src/deviceReading.ts");
+    const [book] = await list("book");
+    await save("position", { id: book.id, bookId: book.id, device: "test", readAt: new Date().toISOString(),
+      progress: .5, locator: { v: 1, type: "pdf", hash: book.hash, page: 20, y: 0 } });
+    await writeDeviceReading(book.id, { pageTurnEffect: "none", pdfLayout: { columns: 1, fit: "page", navigation: "paginated" } });
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(message, ...args: any[]) {
+      if (message?.action === "GetPage" && message.data?.pageIndex === 5) return;
+      return (send as any).call(this, message, ...args);
+    };
+  });
+  await page.locator(".book-cover-link").click();
+  await expect(page.locator(".reader-shell")).toHaveAttribute("data-loading", "false");
+  const sheet = page.locator(".pdf-page:not([hidden]) .textLayer");
+  await expect(sheet).toHaveText("Page 20");
+  await clickTool(page, "Next page");
+  await expect(sheet).toHaveText("Page 21");
+  await clickTool(page, "Previous page");
+  await expect(sheet).toHaveText("Page 20");
+});
+
+test("releasing a full edge drag turns once even when the curl preview stalls", async ({ page }) => {
+  await open(page, "pdf", () => page.evaluate(async () => {
+    const { PdfReader } = await import(/* @vite-ignore */ "/src/reader/pdf.ts");
+    PdfReader.prototype.prepareTurn = () => new Promise(() => {});
+  }));
+  await drag(page, .20);
+  await expect(page.locator(".reader-progress")).toContainText("Page 2");
+  await expect(page.locator('.pdf-page[data-page="2"] canvas')).toBeVisible();
+  await expect(page.locator(".reader-host")).not.toHaveAttribute("data-page-turning", /.+/);
+  await clickTool(page, "Previous page");
+  await expect(page.locator(".reader-progress")).toContainText("Page 1");
+});
 
 test("mixed-size PDF turns rebuild previews for the current paper dimensions", async ({ page }) => {
   await page.goto("/");

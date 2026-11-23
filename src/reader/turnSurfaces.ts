@@ -30,7 +30,8 @@ export function disposeSurfaces(cache: HTMLElement) {
   cache.remove();
 }
 export async function waitForSurfaces(root: ParentNode) {
-  await Promise.all([...root.querySelectorAll("img")].map(img => img.decode().catch(() => {})));
+  await Promise.all([...root.querySelectorAll("img")].map(img =>
+    img.dataset.turnObjectUrl ? img.decode() : img.decode().catch(() => {})));
   await Promise.all([...root.querySelectorAll("iframe")].map(frame => new Promise<void>(resolve => {
     const finish = () => { clearTimeout(timer); frame.removeEventListener("load", finish); resolve(); };
     const timer = setTimeout(finish, 1500); frame.addEventListener("load", finish, { once: true });

@@ -70,6 +70,7 @@ export class EpubReader implements ReaderAdapter {
       enabled: () => !this.previewOnly && !!this.rendition && this.prefs?.flow === "paginated" && this.prefs?.pageTurnEffect !== "none",
       canDrag: () => !!this.events.canDragTurn?.() && !this.hasSelection(),
       canWarm: () => this.events.canPrepare?.() !== false,
+      navigate: (direction, animate) => this.turnPage(direction, animate),
       bounds: () => this.host.getBoundingClientRect(),
       location: () => this.lastCfi,
       prepare: (direction, outgoing) => this.prepareTurn(direction, outgoing),
@@ -310,12 +311,17 @@ export class EpubReader implements ReaderAdapter {
     await this.rendition.display(section.cfiFromRange(range));
   }
   async next() {
-    if (this.hasSelection()) return;
-    await this.turn.run("next", async () => { await this.rendition.next(); });
+    await this.turnPage("next");
   }
   async previous() {
+    await this.turnPage("previous");
+  }
+  private async turnPage(direction: TurnDirection, animate = true) {
     if (this.hasSelection()) return;
-    await this.turn.run("previous", async () => { await this.rendition.prev(); });
+    await this.turn.run(direction, async () => {
+      if (direction === "next") await this.rendition.next();
+      else await this.rendition.prev();
+    }, animate);
   }
   hasSelection() {
     return [...this.touchSelections.entries()].some(([doc, t]) => this.host.contains(doc.defaultView?.frameElement || null) && t.hasSelection()) || (

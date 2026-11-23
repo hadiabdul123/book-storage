@@ -37,7 +37,8 @@ it("finishes navigation once when preview preparation does not respond", async (
   const { turn, complete } = pendingTurn(), navigate = vi.fn(async () => {});
   try {
     const running = turn.run("next", navigate);
-    await vi.advanceTimersByTimeAsync(2500);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(navigate).toHaveBeenCalledTimes(1);
     await running;
     expect(navigate).toHaveBeenCalledTimes(1);
     complete(null);

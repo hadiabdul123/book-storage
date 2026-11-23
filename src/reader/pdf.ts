@@ -50,9 +50,10 @@ type PageState = {
   frame: HTMLDivElement;
   noteButton: HTMLButtonElement;
   viewport: PageViewport;
-  page: PDFPageProxy;
+  page?: PDFPageProxy;
+  original: PageViewport;
   loaded: boolean;
-  rendering: boolean;
+  rendering?: Promise<void>;
   task?: RenderTask;
   textTask?: { render: () => Promise<unknown>; cancel: () => unknown };
   renderAbort?: AbortController;
@@ -69,16 +70,17 @@ export class PdfReader implements ReaderAdapter {
     const state = this.pages[locator.page - 1];
     const rect = locator.regions?.find(item => item.page === locator.page)?.rects[0];
     if (!state || !rect) throw new Error("Select a region on one page.");
+    const page = await this.pdf.getPage(state.n);
     const rotation = state.viewport.rotation;
-    const bounds = viewportRect(state.page.getViewport({ scale: 1, rotation }), rect);
+    const bounds = viewportRect(page.getViewport({ scale: 1, rotation }), rect);
     const scale = Math.min(2, 1600 / Math.max(1, bounds[2] - bounds[0], bounds[3] - bounds[1]));
-    const viewport = state.page.getViewport({ scale, rotation });
+    const viewport = page.getViewport({ scale, rotation });
     const [left, top, right, bottom] = viewportRect(viewport, rect);
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.ceil(right - left));
     canvas.height = Math.max(1, Math.ceil(bottom - top));
     try {
-      await state.page.render({ canvas, viewport, transform: [1, 0, 0, 1, -left, -top] }).promise;
+      await page.render({ canvas, viewport, transform: [1, 0, 0, 1, -left, -top] }).promise;
       const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(result =>
         result ? resolve(result) : reject(new Error("Could not capture this region.")), "image/png"));
       return new File([blob], "Page " + state.n + ".png", { type: "image/png" });
@@ -88,7 +90,7 @@ export class PdfReader implements ReaderAdapter {
     if (selection.locator.type !== "pdf") return selection.text;
     const state = this.pages.find(p => p.n === (selection.locator.type === "pdf" ? selection.locator.page : 0));
     if (!state) return selection.text;
-    const content = await pageText(this.book, state.page);
+    const content = await pageText(this.book, await this.pdf.getPage(state.n));
     const text = state.ocrWords?.map(w => w.text).join(" ") || content.items.map(i => "str" in i ? i.str : "").join(" ");
     return surroundingText(text, selection.text, `${selection.text}\nNearby page text: ${text.slice(0, 1600)}`);
   }
@@ -122,7 +124,7 @@ export class PdfReader implements ReaderAdapter {
   async readablePage(n:number, recognize:boolean) {
     const state=this.pages[n-1];
     if (!state) throw Error("This page is unavailable.");
-    const content=await pageText(this.book,state.page);
+    const content=await pageText(this.book,await this.pdf.getPage(n));
     if (hasPageText(content)) return readableParagraphs(content);
     if (recognize) await this.recognizePage(state,true);
     const words = state.ocrWords ?? await savedOcr(this.book,n);
@@ -180,6 +182,7 @@ export class PdfReader implements ReaderAdapter {
   private region = false;
   private layout: PdfLayout = { ...defaultPdfLayout };
   private columns = 1;
+  private shownSpread?: HTMLElement;
   private layingOut = false;
   private fingers = 0;
   private mouseSelecting = false;
@@ -208,7 +211,7 @@ export class PdfReader implements ReaderAdapter {
       const navigation = intent.layout.navigation !== this.layout.navigation;
       this.layout = { ...intent.layout };
       if (geometry) await this.relayout(intent.zoom, intent.rotation, signal, anchor);
-      else if (navigation && anchor && !signal.aborted) { this.host.dataset.navigation = this.layout.navigation; await this.goTo(anchor); }
+      else if (navigation && anchor && !signal.aborted) { this.host.dataset.navigation = this.layout.navigation; await this.goTo(anchor, signal); }
     }, () => {
       if (this.layingOut) this.forceView = true;
       for (const page of this.pages) { page.generation++; page.task?.cancel(); page.textTask?.cancel(); page.renderAbort?.abort(); }
@@ -219,7 +222,7 @@ export class PdfReader implements ReaderAdapter {
       canWarm: () => this.events.canPrepare?.() !== false,
       canTap: () => this.layout.navigation === "paginated" && !this.drawing && !this.textBoxMode && !this.region && !this.layingOut && !host.classList.contains("pdf-zooming") && !!this.events.canEdgeTurn?.(),
       tapBounds: () => { const paper = this.paperBounds(), visible = host.getBoundingClientRect(); const left = Math.max(paper.left, visible.left), top = Math.max(paper.top, visible.top); return new DOMRect(left, top, Math.max(0, Math.min(paper.right, visible.right) - left), Math.max(0, Math.min(paper.bottom, visible.bottom) - top)); },
-      navigate: direction => this[direction](),
+      navigate: (direction, animate) => this.turnPage(direction, animate),
       bounds: () => this.paperBounds(),
       location: () => String(this.current),
       prepare: (direction, outgoing) => this.prepareTurn(direction, outgoing),
@@ -261,9 +264,11 @@ export class PdfReader implements ReaderAdapter {
     for (const row of await db.meta.where("key").startsWith(marginPrefix).toArray()) {
       try { const crop = JSON.parse(row.value); if (crop === null || Array.isArray(crop) && crop.length === 4 && crop.every(Number.isFinite)) this.margins.set(Number(row.key.slice(marginPrefix.length)), crop); } catch { /* Recompute malformed cache entries. */ }
     }
+    this.current = Math.max(1, Math.min(this.pdf.numPages, this.current));
+    const openingPage = await this.pdf.getPage(this.current);
+    if (this.disposed) return;
+    const initialSize = openingPage.getViewport({ scale: 1 });
     for (let n = 1; n <= this.pdf.numPages; n++) {
-      const page = await this.pdf.getPage(n);
-      if (this.disposed) return;
       const element = document.createElement("div");
       element.className = "pdf-page";
       element.dataset.page = String(n);
@@ -296,15 +301,14 @@ export class PdfReader implements ReaderAdapter {
         frame,
         noteButton,
         ocrButton,
-        page,
-        viewport: page.getViewport({ scale: 1 }),
+        page: n === this.current ? openingPage : undefined,
+        original: initialSize,
+        viewport: initialSize,
         loaded: false,
-        rendering: false,
         generation: 0,
       };
       this.pages.push(state);
     }
-    this.current = Math.max(1, Math.min(this.pages.length, this.current));
     this.arrange();
     this.observer = new IntersectionObserver(
       (entries) => {
@@ -350,6 +354,7 @@ export class PdfReader implements ReaderAdapter {
     this.host.addEventListener("keydown", this.keyDown);
     document.addEventListener("keydown", this.escapeRegion);
     await this.render(this.pages[this.current - 1]);
+    if (this.disposed) return;
     this.onScroll();
     this.hostWidth = this.host.clientWidth;
     this.hostHeight = this.host.clientHeight;
@@ -418,7 +423,7 @@ export class PdfReader implements ReaderAdapter {
   }
   private size(state: PageState, dimensions: { width: number; height: number; phone: boolean }) {
     const { phone } = dimensions;
-    const original = state.page.getViewport({ scale: 1 });
+    const original = state.original;
     const crop = this.columns === 2 && this.layout.trimMargins !== false ? this.margins.get(state.n) || undefined : undefined;
     const base = pageViewport(original, crop, 1, this.rotation);
     const available = Math.max(
@@ -446,11 +451,11 @@ export class PdfReader implements ReaderAdapter {
     state.element.style.setProperty("--scale-factor", String(scale));
     state.element.style.setProperty(
       "--user-unit",
-      String(state.page.userUnit || 1),
+      String(original.userUnit || 1),
     );
     state.element.style.setProperty(
       "--total-scale-factor",
-      String(scale * (state.page.userUnit || 1)),
+      String(scale * (original.userUnit || 1)),
     );
     state.element.style.setProperty("--scale-round-x", "1px");
     state.element.style.setProperty("--scale-round-y", "1px");
@@ -459,8 +464,13 @@ export class PdfReader implements ReaderAdapter {
   private renderQueue = new Set<PageState>();
   private renderTimer?: ReturnType<typeof setTimeout>;
   private preloading = false;
+  private canPreloadPage(state: PageState) {
+    if (!state.element.hidden) return true;
+    const spread = Math.floor((state.n - 1) / this.columns);
+    return this.layout.navigation === "paginated" && Math.abs(spread - Math.floor((this.current - 1) / this.columns)) === 1;
+  }
   private queueRender(state: PageState) {
-    if (this.disposed || state.loaded || state.element.hidden) return;
+    if (this.disposed || state.loaded || !this.canPreloadPage(state)) return;
     this.renderQueue.add(state);
     this.scheduleRender();
   }
@@ -476,7 +486,7 @@ export class PdfReader implements ReaderAdapter {
     }
     const bounds = this.host.getBoundingClientRect();
     const pending = [...this.renderQueue].filter(page => {
-      if (!page.loaded && !page.element.hidden) return true;
+      if (!page.loaded && this.canPreloadPage(page)) return true;
       this.renderQueue.delete(page);
       return false;
     }).sort((a, b) => Math.abs(a.n - this.current) - Math.abs(b.n - this.current));
@@ -498,15 +508,30 @@ export class PdfReader implements ReaderAdapter {
     catch (error) { if (!this.disposed) this.events.onError((error as Error).message); }
     finally { this.preloading = false; this.scheduleRender(); }
   }
-  private async render(state: PageState) {
-    while (state.rendering && !this.disposed)
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    if (state.loaded || this.disposed) return;
-    state.rendering = true;
+  private render(state: PageState): Promise<void> {
+    if (state.loaded || this.disposed) return Promise.resolve();
+    return state.rendering ??= this.paintPage(state).finally(() => { state.rendering = undefined; });
+  }
+  private async paintPage(state: PageState) {
     const controller = new AbortController(); state.renderAbort = controller;
     const generation = state.generation;
     let layer: HTMLDivElement | undefined;
     try {
+      if (!state.page) {
+        const page = await abortable(this.pdf.getPage(state.n), controller.signal);
+        if (this.disposed || generation !== state.generation) return;
+        state.page = page;
+        state.original = page.getViewport({ scale: 1 });
+        const row = state.frame.parentElement!;
+        const oldBottom = row.getBoundingClientRect().bottom;
+        this.size(state, { width: this.host.clientWidth, height: this.host.clientHeight,
+          phone: window.matchMedia("(max-width: 700px)").matches });
+        // A differently sized page above the reader must not shift the text in view.
+        if (this.layout.navigation === "continuous" && oldBottom <= this.host.getBoundingClientRect().top)
+          this.host.scrollTop += row.getBoundingClientRect().bottom - oldBottom;
+        const blank = row.querySelector<HTMLElement>(".pdf-blank-page");
+        if (blank) Object.assign(blank.style, { width: state.element.style.width, height: state.element.style.height });
+      }
       const canvas = document.createElement("canvas"),
         ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt((matchMedia("(pointer:coarse)").matches ? 6_000_000 / this.columns : 6_000_000) / (state.viewport.width * state.viewport.height)));
       canvas.width = Math.floor(state.viewport.width * ratio);
@@ -574,11 +599,10 @@ export class PdfReader implements ReaderAdapter {
       this.drawInk(state);
       this.drawTextBoxes(state);
       this.scheduleRecognition();
-    } catch (error: any) {
-      if (error?.name !== "RenderingCancelledException" && error?.name !== "AbortException" && error?.name !== "AbortError") throw error;
+    } catch (error) {
+      if (!this.disposed && generation === state.generation) throw error;
     } finally {
       if (layer?.style.visibility === "hidden") layer.remove();
-      state.rendering = false;
       state.textTask = undefined;
       state.renderAbort = undefined;
     }
@@ -699,7 +723,7 @@ export class PdfReader implements ReaderAdapter {
       try {
         await this.loadOcrCache(state);
         if (state.hasText === undefined && state.ocrWords === undefined) {
-          const text = await pageText(this.book, state.page);
+          const text = await pageText(this.book, await this.pdf.getPage(state.n));
           state.hasText = text.items.some(item => "str" in item && item.str.trim());
         }
         if (state.hasText || state.ocrWords !== undefined) {
@@ -713,7 +737,7 @@ export class PdfReader implements ReaderAdapter {
         state.ocrButton.classList.remove("ocr-failed");
         state.ocrButton.classList.add("recognizing");
         state.ocrButton.textContent = `Preparing page ${state.n} text...`;
-        const words = await preparePageText(this.book, state.page, this.ocr, percent => {
+        const words = await preparePageText(this.book, await this.pdf.getPage(state.n), this.ocr, percent => {
           if (!this.disposed) state.ocrButton.textContent = `Page ${state.n} text: ${percent}%`;
         });
         if (words !== undefined) { state.ocrWords = words; this.cachedOcrPages.add(state.n); }
@@ -831,6 +855,11 @@ export class PdfReader implements ReaderAdapter {
       )
         state = selected;
       if (this.current !== state.n) { this.current = state.n; this.turn.invalidate(); }
+      if (this.layout.navigation === "paginated") {
+        const first = Math.floor((state.n - 1) / this.columns) * this.columns;
+        for (const neighbour of this.pages.slice(Math.max(0, first - this.columns), first + 2 * this.columns))
+          this.queueRender(neighbour);
+      }
       const y = Math.max(
         0,
         Math.min(
@@ -946,12 +975,14 @@ export class PdfReader implements ReaderAdapter {
     );
     const dimensions = { width: this.host.clientWidth, height: this.host.clientHeight, phone: window.matchMedia("(max-width: 700px)").matches };
     const fragment = document.createDocumentFragment();
+    this.shownSpread = undefined;
     for (let i = 0; i < this.pages.length; i += this.columns) {
       const row = document.createElement("div");
       row.className = "pdf-spread";
       const hidden = this.layout.navigation === "paginated" &&
         Math.floor((this.current - 1) / this.columns) * this.columns !== i;
       row.hidden = hidden;
+      if (!hidden && this.layout.navigation === "paginated") this.shownSpread = row;
       for (const p of this.pages.slice(i, i + this.columns)) {
         this.size(p, dimensions);
         p.element.hidden = hidden;
@@ -1141,8 +1172,7 @@ export class PdfReader implements ReaderAdapter {
         p.generation++;
         p.task?.cancel();
         p.textTask?.cancel(); p.renderAbort?.abort();
-        while (p.rendering && !this.disposed)
-          await new Promise((r) => setTimeout(r, 5));
+        if (p.rendering) await p.rendering;
         p.loaded = false;
         // Only visible old bitmaps are needed during the handoff.
         if (!visible.has(p)) {
@@ -1166,7 +1196,7 @@ export class PdfReader implements ReaderAdapter {
           restore = this.location(); scrollTop = this.host.scrollTop; scrollLeft = this.host.scrollLeft;
           continue;
         }
-        await this.goTo(restore);
+        await this.goTo(restore, signal);
         break;
       }
     } finally {
@@ -1177,25 +1207,33 @@ export class PdfReader implements ReaderAdapter {
     this.onScroll();
     for (const p of this.pages.filter(p => Math.abs(p.n - this.current) < 2)) this.queueRender(p);
   }
-  async goTo(locator: Locator | string) {
-    let page: number,
-      y = 0;
-    if (typeof locator === "string") page = Number(locator);
-    else {
-      if (locator.type !== "pdf" || locator.hash !== this.book.hash)
-        throw new Error("This passage belongs to a different document.");
-      page = locator.page;
+  async goTo(locator: Locator | string, signal?: AbortSignal) {
+    if (typeof locator !== "string" && (locator.type !== "pdf" || locator.hash !== this.book.hash))
+      throw new Error("This passage belongs to a different document.");
+    const page = typeof locator === "string" ? Number(locator) : locator.page;
+    const state = this.pages[Math.max(0, Math.min(this.pages.length - 1, page - 1))];
+    if (!state) return;
+    const paginated = this.layout.navigation === "paginated";
+    const first = Math.floor((state.n - 1) / this.columns) * this.columns;
+    const destination = paginated ? this.pages.slice(first, first + this.columns) : [state];
+    // Keep the complete old spread on screen until both destination pages exist.
+    do {
+      await Promise.all(destination.map(p => this.render(p)));
+      if (this.disposed || signal?.aborted) return;
+      if (destination.every(p => p.loaded)) break;
+      if (!signal) await this.viewQueue;
+    } while (!this.disposed && !signal?.aborted);
+    if (this.disposed || signal?.aborted) return;
+    let y = 0;
+    if (typeof locator !== "string") {
       y = locator.y;
       if (locator.point) {
-        const state = this.pages[page - 1];
-        if (state)
-          y =
+        y =
             state.viewport.convertToViewportPoint(...locator.point)[1] /
             state.viewport.height;
       }
       if (locator.regions?.length) {
-        const state = this.pages[page - 1],
-          rect = locator.regions.find((r) => r.page === page)?.rects[0];
+        const rect = locator.regions.find((r) => r.page === page)?.rects[0];
         if (rect)
           y = Math.max(
             0,
@@ -1203,18 +1241,22 @@ export class PdfReader implements ReaderAdapter {
           );
       }
     }
-    const state =
-      this.pages[Math.max(0, Math.min(this.pages.length - 1, page - 1))];
-    if (!state) return;
-    // Keep the old page visible until the next canvas/text layer is ready.
-    await this.render(state);
-    if (this.disposed) return;
-    const row = state.frame.parentElement;
-    for (const p of this.pages) {
-      const hidden =
-        this.layout.navigation === "paginated" && p.frame.parentElement !== row;
-      p.element.hidden = hidden;
-      p.frame.parentElement!.hidden = hidden;
+    const row = state.frame.parentElement!;
+    const nextSpread = this.layout.navigation === "paginated" ? row : undefined;
+    if (this.shownSpread !== nextSpread) {
+      if (this.shownSpread && nextSpread) {
+        this.shownSpread.hidden = true;
+        this.shownSpread.querySelectorAll<HTMLElement>(".pdf-page").forEach(el => el.hidden = true);
+        nextSpread.hidden = false;
+        nextSpread.querySelectorAll<HTMLElement>(".pdf-page").forEach(el => el.hidden = false);
+      } else {
+        for (const p of this.pages) {
+          const hidden = !!nextSpread && p.frame.parentElement !== nextSpread;
+          p.element.hidden = hidden;
+          p.frame.parentElement!.hidden = hidden;
+        }
+      }
+      this.shownSpread = nextSpread;
     }
     // Restoring the top of the first spread must retain its initial padding.
     // Scrolling that padding away can reach the bottom of a short, two-spread
@@ -1239,7 +1281,7 @@ export class PdfReader implements ReaderAdapter {
   async previous() {
     await this.turnPage("previous");
   }
-  private async turnPage(direction: "next" | "previous") {
+  private async turnPage(direction: "next" | "previous", animate = true) {
     // A fit/resize already queued by closing a panel must settle before the
     // turn captures its preview revision. Otherwise that fit invalidates and
     // silently drops a button/key request made while it was still rendering.
@@ -1254,7 +1296,7 @@ export class PdfReader implements ReaderAdapter {
       const target = row + (direction === "next" ? this.columns : -this.columns) + 1;
       if (target < 1 || target > this.pages.length) return false;
       await this.goTo(String(target));
-    });
+    }, animate);
   }
   private paperBounds() {
     const first = Math.floor((this.current - 1) / this.columns) * this.columns;
@@ -1331,7 +1373,7 @@ export class PdfReader implements ReaderAdapter {
     if (!query.trim()) return hits;
     for (const state of this.pages) {
       if (this.disposed) break;
-      const content = await pageText(this.book, state.page);
+      const content = await pageText(this.book, await this.pdf.getPage(state.n));
       const text = content.items.map((i: any) => i.str || "").join(" "),
         lower = text.toLowerCase();
       let at = lower.indexOf(query.toLowerCase());
@@ -1383,7 +1425,7 @@ export class PdfReader implements ReaderAdapter {
     for (let index = Math.max(0, (initial?.page ?? 1) - 1); index < this.pages.length; index++) {
       signal.throwIfAborted();
       const state = this.pages[index];
-      const content = await pageText(this.book, state.page);
+      const content = await pageText(this.book, await this.pdf.getPage(state.n));
       signal.throwIfAborted();
       const runs: { start: number; end: number; rect: Rect }[] = [];
       let text = "";
@@ -1494,8 +1536,7 @@ export class PdfReader implements ReaderAdapter {
     const state = this.pages[page - 1];
     if (!state || state.element.hidden) return;
     const { element, viewport } = state;
-    if (state.page.view.length !== 4) return;
-    return { element, viewport, bounds: state.page.view as Rect,
+    return { element, viewport, bounds: state.original.viewBox as Rect,
       ready: state.loaded && !this.layingOut && this.host.getAttribute("aria-busy") !== "true" && !this.host.classList.contains("pdf-zooming") };
   }
   async prepareTextBoxSurface(page: number) {
