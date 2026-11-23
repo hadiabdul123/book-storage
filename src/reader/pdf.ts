@@ -309,12 +309,13 @@ export class PdfReader implements ReaderAdapter {
     this.observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
+          const state = this.pages[Number((entry.target as HTMLElement).dataset.page) - 1];
           if (entry.isIntersecting) {
-            const state =
-              this.pages[
-                Number((entry.target as HTMLElement).dataset.page) - 1
-              ];
+            this.nearbyPages.add(state);
             this.queueRender(state);
+          } else {
+            this.nearbyPages.delete(state);
+            this.renderQueue.delete(state);
           }
         }
       },
@@ -454,30 +455,48 @@ export class PdfReader implements ReaderAdapter {
     state.element.style.setProperty("--scale-round-x", "1px");
     state.element.style.setProperty("--scale-round-y", "1px");
   }
+  private nearbyPages = new Set<PageState>();
   private renderQueue = new Set<PageState>();
   private renderTimer?: ReturnType<typeof setTimeout>;
   private preloading = false;
-  private queueRender(state: PageState, delay = 120) {
-    if (!state || this.disposed) return;
-    if (state.loaded) this.renderQueue.delete(state); else this.renderQueue.add(state);
-    if (!this.renderQueue.size) return;
-    if (this.preloading || this.renderTimer) return;
+  private queueRender(state: PageState) {
+    if (this.disposed || state.loaded || state.element.hidden) return;
+    this.renderQueue.add(state);
+    this.scheduleRender();
+  }
+  private scheduleRender(delay = 0) {
+    if (this.disposed || !this.renderQueue.size || this.preloading || this.renderTimer) return;
     this.renderTimer = setTimeout(() => { this.renderTimer = undefined; void this.preload(); }, delay);
   }
   private async preload() {
     if (this.disposed || this.preloading) return;
-    if (this.layingOut || this.host.getAttribute("aria-busy") === "true" || this.host.classList.contains("pdf-zooming") || this.events.canPrepare?.() === false) {
-      const first = this.renderQueue.values().next().value;
-      if (first) this.queueRender(first, 500);
+    if (this.layingOut || this.host.getAttribute("aria-busy") === "true" || this.host.classList.contains("pdf-zooming")) {
+      this.scheduleRender(120);
       return;
     }
-    const state = [...this.renderQueue].sort((a, b) => Math.abs(a.n - this.current) - Math.abs(b.n - this.current))[0];
-    if (!state) return;
+    const bounds = this.host.getBoundingClientRect();
+    const pending = [...this.renderQueue].filter(page => {
+      if (!page.loaded && !page.element.hidden) return true;
+      this.renderQueue.delete(page);
+      return false;
+    }).sort((a, b) => Math.abs(a.n - this.current) - Math.abs(b.n - this.current));
+    if (!pending.length) return;
+    // Scrolling and reader tools pause speculative work, including the 300px
+    // observer margin. Pages already on screen must still be painted.
+    const visible = pending.find(page => {
+      const box = page.element.getBoundingClientRect();
+      return box.bottom > bounds.top && box.top < bounds.bottom && box.right > bounds.left && box.left < bounds.right;
+    });
+    if (!visible && this.events.canPrepare?.() === false) {
+      this.scheduleRender(120);
+      return;
+    }
+    const state = visible ?? pending[0];
     this.renderQueue.delete(state);
     this.preloading = true;
-    try { if (!state.element.hidden) await this.render(state); }
+    try { await this.render(state); }
     catch (error) { if (!this.disposed) this.events.onError((error as Error).message); }
-    finally { this.preloading = false; const next = this.renderQueue.values().next().value; if (next) this.queueRender(next); }
+    finally { this.preloading = false; this.scheduleRender(); }
   }
   private async render(state: PageState) {
     while (state.rendering && !this.disposed)
@@ -831,7 +850,7 @@ export class PdfReader implements ReaderAdapter {
       // A logical touch range needs its text nodes just as native selection does.
       if (!this.hasSelection())
         for (const p of this.pages)
-          if (p.loaded && Math.abs(p.n - state.n) > 5) {
+          if (p.loaded && Math.abs(p.n - state.n) > 5 && !this.nearbyPages.has(p)) {
             p.element.replaceChildren();
             p.loaded = false;
           }
@@ -1101,7 +1120,12 @@ export class PdfReader implements ReaderAdapter {
     this.host.setAttribute("aria-busy", "true");
     const pending = this.view!.request({ zoom, rotation, layout: { ...this.requestedLayout } });
     this.viewQueue = pending;
-    void pending.finally(() => { if (!this.disposed && this.viewQueue === pending) this.host.setAttribute("aria-busy", "false"); }).catch(() => {});
+    void pending.finally(() => {
+      if (this.disposed || this.viewQueue !== pending) return;
+      this.host.setAttribute("aria-busy", "false");
+      // A layout change can invalidate a page without a new intersection event.
+      for (const page of this.nearbyPages) this.queueRender(page);
+    }).catch(() => {});
     return pending;
   }
   private async relayout(zoom: number, rotation: number, signal?: AbortSignal, savedAnchor?: Locator) {

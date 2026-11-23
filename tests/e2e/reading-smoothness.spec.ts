@@ -109,6 +109,35 @@ test("Reading settings opens while a neighbouring PDF page is still loading", as
   await page.evaluate(() => (window as any).__finishNeighbour());
 });
 
+test("visible PDF pages render while scrolling before and after reopening", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("input[type=file]").setInputFiles({ name: "Scrolling.pdf", mimeType: "application/pdf", buffer: numberedPdf(16) });
+  await page.locator(".book-cover-link").click();
+  const host = page.locator(".reader-host");
+  const sheet = (n: number) => host.locator(`.pdf-page[data-page="${n}"]`);
+  async function readWhileScrolling(n: number) {
+    await sheet(n).evaluate(el => el.scrollIntoView({ block: "start" }));
+    await expect.poll(async () => {
+      // Drive the same continuous scroll input on desktop and touch-only WebKit.
+      await host.evaluate(el => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: 1, bubbles: true }));
+        el.scrollTop += 1;
+      });
+      return sheet(n).evaluate(el => !!el.querySelector("canvas") && el.querySelector(".textLayer")?.textContent);
+    }, { intervals: [100, 200] }).toBe(`Page ${n}`);
+  }
+  await expect(sheet(1).locator("canvas")).toBeVisible();
+  await readWhileScrolling(9);
+  await expect(page.locator(".reader-progress")).toContainText("Page 9");
+  await page.goto("/#/");
+  await page.locator(".book-cover-link").click();
+  await expect(page.locator(".reader-progress")).toContainText("Page 9");
+  await expect(sheet(9).locator(".textLayer")).toHaveText("Page 9");
+  await readWhileScrolling(10);
+  await readWhileScrolling(8);
+  await readWhileScrolling(1);
+});
+
 async function open(page: Page, format: string) {
   await page.goto("/");
   if (format === "pdf") await page.locator("input[type=file]").setInputFiles({ name: "Reading.pdf", mimeType: "application/pdf", buffer: textPdf(["Thoughtful reading opens a world of ideas.", "Another line for selecting a passage."]) });
