@@ -302,14 +302,14 @@ test("page buttons animate once, preserve rendered pages and respect reduced mot
   await expect.poll(() => page.locator(".turn-surface-cache img").evaluateAll(images =>
     images.length >= 2 && images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
   const turns = await observePaperTurns(page);
-  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await clickTool(page, "Next page");
   await expect.poll(turns).toBe(1);
   await expect(page.locator(".reader-progress")).toContainText("Page 2");
   await expect(page.locator('.pdf-page[data-page="2"] canvas')).toBeVisible();
   await expect(page.locator(".reader-host")).not.toHaveAttribute("data-page-turning", /.+/);
   await expect(page.locator(".paper-turn-stage")).toHaveCount(0);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.getByRole("button", { name: "Previous page", exact: true }).click();
+  await clickTool(page, "Previous page");
   await expect(page.locator(".reader-progress")).toContainText("Page 1");
   await expect(page.locator(".paper-turn-stage")).toHaveCount(0);
   await page.getByRole("button", { name: "Next page", exact: true }).evaluate(button => {
