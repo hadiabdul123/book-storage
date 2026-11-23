@@ -4,7 +4,7 @@ import { savePageCache } from "../pdfText";
 import { bindTouchSelection, type TouchSelection } from "./touchSelection";
 import { bindNativeSelection } from "./nativeSelection";
 import { PageTurn } from "./pageTurn";
-import { blankLeaf, surfaceCache, waitForSurfaces, type TurnDirection, type TurnPreview, type TurnSpread } from "./turnSurfaces";
+import { blankLeaf, surfaceCache, type TurnDirection, type TurnPreview, type TurnSpread } from "./turnSurfaces";
 import { bindPageSwipes } from "./swipes";
 import { bindReadingTaps } from "./gestures";
 import ePub, {
@@ -57,17 +57,17 @@ export class EpubReader implements ReaderAdapter {
   private previewReady?: Promise<void>;
   private previewQueue: Promise<unknown> = Promise.resolve();
   private lastCfi = "";
-  private turnCopies = new Map<string, { spread: TurnSpread; dispose: () => void }>();
+  private turnCopies = new Map<string, TurnSpread>();
   private copyRevision = 0;
-  private clearTurnCopies() { this.copyRevision++; for (const copy of this.turnCopies.values()) copy.dispose(); this.turnCopies.clear(); }
+  private clearTurnCopies() { this.copyRevision++; this.turnCopies.clear(); }
   constructor(
     private host: HTMLElement,
     private book: Book,
     private events: ReaderEvents,
-    private previewOnly = false,
+    private previewStartCfi?: string,
   ) {
     this.turn = new PageTurn(host, {
-      enabled: () => !this.previewOnly && !!this.rendition && this.prefs?.flow === "paginated" && this.prefs?.pageTurnEffect !== "none",
+      enabled: () => !this.previewStartCfi && !!this.rendition && this.prefs?.flow === "paginated" && this.prefs?.pageTurnEffect !== "none",
       canDrag: () => !!this.events.canDragTurn?.() && !this.hasSelection(),
       canWarm: () => this.events.canPrepare?.() !== false,
       navigate: (direction, animate) => this.turnPage(direction, animate),
@@ -156,7 +156,8 @@ export class EpubReader implements ReaderAdapter {
     });
     this.rendition.on("rendered", () => { this.draw(); this.updateSpread(); });
     if (this.prefs) this.configure(this.prefs);
-    await this.rendition.display();
+    await this.rendition.display(this.previewStartCfi);
+    if (this.disposed) return;
     let width = this.host.clientWidth, height = this.host.clientHeight;
     this.resizeObserver = new ResizeObserver(() => {
       const nextWidth = this.host.clientWidth, nextHeight = this.host.clientHeight;
@@ -169,7 +170,7 @@ export class EpubReader implements ReaderAdapter {
     });
     this.resizeObserver.observe(this.host);
     // Pagination-independent text locations; do not block opening a large book.
-    if (!this.previewOnly) void (async () => {
+    if (!this.previewStartCfi) void (async () => {
       const key = `epub-locations-v1:${this.book.id}:${this.book.hash}`;
       const saved = await db.meta.get(key);
       if (this.disposed) return;
@@ -189,7 +190,7 @@ export class EpubReader implements ReaderAdapter {
       `@font-face{font-family:Literata;src:url("${new URL(literataFont, location.href).href}")}@font-face{font-family:"Source Sans 3";src:url("${new URL(sansFont, location.href).href}")}`,
       "leafmark-fonts",
     );
-    if (this.previewOnly) return;
+    if (this.previewStartCfi) return;
     this.cleanups.push(bindBookImagePicker(doc.body,this.host,range => {
       const cfi = contents.cfiFromRange(range);
       return {v:1,type:"epub",hash:this.book.hash,cfi,href:this.epub.spine.get(cfi).href};
@@ -332,15 +333,15 @@ export class EpubReader implements ReaderAdapter {
     const layout = (this.rendition as unknown as { manager?: { layout?: { divisor: number } } })?.manager?.layout;
     this.host.dataset.bookSpread = String(this.prefs?.flow === "paginated" && layout?.divisor === 2);
   }
-  private async captureTurn(): Promise<{ spread: TurnSpread; dispose: () => void }> {
+  private captureTurn(scrollDelta = 0): TurnSpread {
     const box = this.host.getBoundingClientRect(), columns = this.host.dataset.bookSpread === "true" ? 2 : 1;
     const width = box.width / columns, height = box.height;
-    const cache = surfaceCache(this.host, box.width, height), leaves: HTMLElement[] = [];
+    const leaves: HTMLElement[] = [];
     for (let n = 0; n < columns; n++) {
       const leaf = blankLeaf(width, height);
       for (const original of this.host.querySelectorAll<HTMLIFrameElement>(".epub-view iframe")) {
         const rect = original.getBoundingClientRect();
-        if (rect.right <= box.left || rect.left >= box.right || !original.contentDocument) continue;
+        if (rect.right - scrollDelta <= box.left || rect.left - scrollDelta >= box.right || !original.contentDocument) continue;
         const mirror = document.createElement("iframe");
         mirror.tabIndex = -1; mirror.setAttribute("aria-hidden", "true");
         mirror.setAttribute("sandbox", "allow-same-origin");
@@ -353,20 +354,36 @@ export class EpubReader implements ReaderAdapter {
           catch { /* Linked book styles retain their sanitized blob URLs. */ }
         });
         mirror.srcdoc = html.outerHTML;
-        Object.assign(mirror.style, { position: "absolute", border: "0", width: `${original.clientWidth}px`, height: `${original.clientHeight}px`, left: `${rect.left - box.left - n * width}px`, top: `${rect.top - box.top}px`, pointerEvents: "none" });
+        Object.assign(mirror.style, { position: "absolute", border: "0", width: `${original.clientWidth}px`, height: `${original.clientHeight}px`, left: `${rect.left - box.left - scrollDelta - n * width}px`, top: `${rect.top - box.top}px`, pointerEvents: "none" });
         leaf.append(mirror);
       }
       for (const original of this.host.querySelectorAll<SVGElement>(".epub-view > svg")) {
         const rect = original.getBoundingClientRect(), clone = original.cloneNode(true) as SVGElement;
-        Object.assign(clone.style, { position: "absolute", left: `${rect.left - box.left - n * width}px`, top: `${rect.top - box.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, pointerEvents: "none" });
+        Object.assign(clone.style, { position: "absolute", left: `${rect.left - box.left - scrollDelta - n * width}px`, top: `${rect.top - box.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, pointerEvents: "none" });
         leaf.append(clone);
       }
-      leaves.push(leaf); cache.append(leaf);
+      leaves.push(leaf);
     }
-    await waitForSurfaces(cache);
-    return { spread: { leaves, width, height, columns }, dispose: () => cache.remove() };
+    // Stage creation loads these chapter copies once, in the renderer that
+    // actually displays them. Detached templates need no iframe layout.
+    return { leaves, width, height, columns };
   }
   private prepareTurn(direction: TurnDirection, shared?: TurnSpread): Promise<TurnPreview | null> {
+    // EPUB.js already laid out every column in this chapter. Mirror the same
+    // horizontal advance that its live next/prev operation will take.
+    const manager = (this.rendition as unknown as { manager?: {
+      container: HTMLElement; settings: { axis: string; direction: string }; layout: { delta: number; name: string };
+    } })?.manager;
+    if (manager?.layout && manager.settings.axis === "horizontal" && manager.settings.direction !== "rtl" && manager.layout.name !== "pre-paginated") {
+      const { container, layout } = manager;
+      const delta = direction === "next" ? layout.delta : -layout.delta;
+      const target = container.scrollLeft + delta;
+      if (layout.delta > 0 && target >= 0 && target + container.offsetWidth <= container.scrollWidth) {
+        return Promise.resolve({ outgoing: shared ?? this.captureTurn(), incoming: this.captureTurn(delta),
+          commit: async () => { if (direction === "next") await this.rendition.next(); else await this.rendition.prev(); },
+          dispose() {} });
+      }
+    }
     // One hidden rendition handles both neighbours without navigating the book
     // whose location is saved. Keep it alive for the mirror's blob resources.
     const revision = this.copyRevision;
@@ -375,40 +392,48 @@ export class EpubReader implements ReaderAdapter {
       if (!current?.start || this.disposed || (direction === "next" ? current.atEnd : current.atStart)) return null;
       const cfi = current.start.cfi, prefs = { ...this.prefs };
       const size = `${this.host.clientWidth}:${this.host.clientHeight}:`;
-      const copy = async (key: string, reader: EpubReader) => {
+      const copy = (key: string, reader: EpubReader) => {
         const cached = this.turnCopies.get(size + key);
         if (cached) { this.turnCopies.delete(size + key); this.turnCopies.set(size + key, cached); return cached; }
-        const result = await reader.captureTurn();
-        if (revision !== this.copyRevision || this.disposed) { result.dispose(); throw new Error("Page layout changed"); }
+        const result = reader.captureTurn();
         this.turnCopies.set(size + key, result);
-        while (this.turnCopies.size > 3) { const oldest = this.turnCopies.keys().next().value!; this.turnCopies.get(oldest)!.dispose(); this.turnCopies.delete(oldest); }
+        while (this.turnCopies.size > 3) this.turnCopies.delete(this.turnCopies.keys().next().value!);
         return result;
       };
+      const opening = !this.previewReader;
       if (!this.previewReader) {
         const host = surfaceCache(this.host, this.host.clientWidth, this.host.clientHeight);
         host.className = "turn-preparer";
         this.previewHost = host;
-        this.previewReader = new EpubReader(host, this.book, { onLocation() {}, onSelection() {}, onAnnotation() {}, onError() {} }, true);
+        this.previewReader = new EpubReader(host, this.book, { onLocation() {}, onSelection() {}, onAnnotation() {}, onError() {} }, cfi);
         this.previewReader.configure(prefs);
         this.previewReady = this.previewReader.open(this.source!);
       }
-      await this.previewReady;
+      try { await this.previewReady; }
+      catch (error) {
+        this.previewReader?.destroy(); this.previewReader = undefined;
+        this.previewHost?.remove(); this.previewHost = undefined;
+        this.clearTurnCopies();
+        throw error;
+      }
       if (this.disposed) return null;
       const helper = this.previewReader;
       Object.assign(this.previewHost!.style, { width: `${this.host.clientWidth}px`, height: `${this.host.clientHeight}px` });
       helper.configure(prefs); helper.annotate(this.marks);
-      helper.rendition.resize(this.host.clientWidth, this.host.clientHeight);
-      await helper.rendition.display(cfi);
+      if (!opening) {
+        helper.rendition.resize(this.host.clientWidth, this.host.clientHeight);
+        await helper.rendition.display(cfi);
+      }
       await helper.rendition.reportLocation();
       if (direction === "next") await helper.rendition.next(); else await helper.rendition.prev();
       await helper.rendition.reportLocation();
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       for (const content of helper.rendition.getContents() as unknown as Contents[]) await content.document.fonts.ready;
       const target = helper.rendition.currentLocation() as unknown as { start?: { cfi: string } };
-      if (!target?.start || target.start.cfi === cfi || this.disposed) return null;
-      const outgoing = shared ? { spread: shared, dispose() {} } : await copy(cfi, this);
-      const incoming = await copy(target.start.cfi, helper);
-      return { outgoing: outgoing.spread, incoming: incoming.spread, commit: async () => { await this.rendition.display(target.start!.cfi); }, dispose() {} };
+      if (!target?.start || target.start.cfi === cfi || this.disposed || revision !== this.copyRevision) return null;
+      const outgoing = shared || copy(cfi, this);
+      const incoming = copy(target.start.cfi, helper);
+      return { outgoing, incoming, commit: async () => { await this.rendition.display(target.start!.cfi); }, dispose() {} };
     });
     this.previewQueue = job;
     return job;
