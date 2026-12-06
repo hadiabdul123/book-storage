@@ -329,17 +329,26 @@ test("two devices transfer original bytes, notes, bookmarks and offline access",
     await second.getByRole("link", { name: "Back to library", exact: true }).click();
     for (const deleteUploadsFirst of [true, false]) {
       const id = `hello-${deleteUploadsFirst}`;
+      await first.evaluate(() => {
+        Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+        window.dispatchEvent(new Event("offline"));
+      });
+      await expect(first.locator(".local-access-banner")).toContainText("Offline");
       await first.evaluate(async (id) => {
         const { list, save } = await import("/src/db.ts");
         const book = (await list("book"))[0];
         await save("annotation", { id, bookId: book.id, text: "hello", note: "", color: "yellow", tags: [],
           createdAt: new Date().toISOString(), locator: { v: 1, type: "pdf", hash: book.hash, page: 1, y: 0 } });
       }, id);
+      expect(rows.has(`annotation:${id}`)).toBe(false);
+      await first.reload();
+      await expect(first.locator(".local-access-banner")).toHaveCount(0);
       await expect.poll(() => rows.has(`annotation:${id}`)).toBe(true);
       await second.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect.poll(() => second.evaluate(async (id) => {
         const { db } = await import("/src/db.ts"); return !!(await db.rows.get(`annotation:${id}`));
       }, id)).toBe(true);
+      expect([...receipts.values()].filter(result => result.row.key === `annotation:${id}`)).toHaveLength(1);
       for (const device of [first, second]) await device.evaluate(() => {
         Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
         window.dispatchEvent(new Event("offline"));

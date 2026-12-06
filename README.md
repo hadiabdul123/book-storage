@@ -97,6 +97,8 @@ The repository can be public; private books, notes, and account credentials must
 
 The workflow sets the repository base path automatically. Hash routing preserves deep links on static Pages hosting. For a root `username.github.io` repository, change `VITE_BASE_PATH` in the workflow to `/`.
 
+**Check library availability** calls the read-only `library_health` database function every eight hours using the same repository variables. You can run it manually from Actions after restoring a paused Supabase project. Phone edits sync when Leafmark is open and connected. GitHub can disable a public repository's schedule after 60 days of repository inactivity. To resume it, open the workflow in Actions and choose **Enable workflow**.
+
 The public source repository does not contain the personal library. Environment files, browser profiles, private test output, book files, and note exports are ignored. Only explicitly named, credited interoperability fixtures are tracked. The initial deployment followed successful live owner sign-in/upload and anonymous API/object denial checks; subsequent deployments remain gated by the test workflow.
 
 ## Install and use

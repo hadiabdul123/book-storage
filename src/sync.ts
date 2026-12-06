@@ -1,4 +1,5 @@
 import { downloadFreshBlob } from "./bookDownload";
+import { connectionFailure } from "./accessPolicy";
 import { createClient } from "@supabase/supabase-js";
 import { Upload } from "tus-js-client";
 import { db, acceptRemote, resolveStoredConflicts, saveBookFile } from "./db";
@@ -129,7 +130,9 @@ async function runSync() {
   }
   const {
     data: { session },
+    error: sessionError,
   } = await cloud.auth.getSession();
+  if (sessionError) throw sessionError;
   if (!session) {
     report({
       state: "error",
@@ -244,10 +247,10 @@ async function runSync() {
   }
   let cursor = Number((await db.meta.get("cursor"))?.value || 0);
   while (!stopped) {
-    const { data, error } = await cloud.rpc("pull_changes", {
+    const { data, error, status } = await cloud.rpc("pull_changes", {
       p_after: cursor,
     });
-    if (error) throw error;
+    if (error) throw Object.assign(error, { status });
     const rows = data as Row[];
     for (const row of rows) {
       // Keep the newest edit even if its upload is still pending.
@@ -290,15 +293,13 @@ export function synchronize() {
         })
       : drain()
   )
-    .catch((error) =>
-      report({
-        state: "error",
-        message:
-          error instanceof Error
-            ? error.message
-            : String(error.message || error),
-      }),
-    )
+    .catch((error) => {
+      if (connectionFailure(error)) {
+        report({ state: "offline", message: "Sync temporarily unavailable. Changes are saved on this device." });
+      } else {
+        report({ state: "error", message: String(error?.message || error) });
+      }
+    })
     .finally(() => {
       running = null;
     });

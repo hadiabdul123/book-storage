@@ -18,7 +18,14 @@ test("a bound device opens saved content when online status is true but the serv
   await page.reload();
   await expect(page.locator(".library-page")).toBeVisible({ timeout: 18000 });
   await expect(page.locator(".local-access-banner")).toContainText("saved on this device");
+  await expect(page.getByRole("button", { name: "Sign in to sync" })).toHaveCount(0);
   expect(await page.evaluate(async () => (await (await import("/src/db.ts")).db.meta.get("draft"))?.value)).toBe("Writing kept offline");
+  await page.unroute("https://cloud.supabase.co/**");
+  await page.route("https://cloud.supabase.co/**", route => route.fulfill({ json: new URL(route.request().url()).pathname.endsWith("is_library_owner") ? true : [] }));
+  const pull = page.waitForRequest("**/rpc/pull_changes");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator(".local-access-banner")).toHaveCount(0);
+  await pull;
 });
 test("expired rejected refresh opens the bound library and offers sign-in for sync", async ({ page }) => {
   await bound(page);

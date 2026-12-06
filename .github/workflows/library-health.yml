@@ -1,0 +1,22 @@
+name: Check library availability
+on:
+  schedule:
+    - cron: '23 0,8,16 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check the library database
+        env:
+          PROJECT_URL: ${{ vars.VITE_SUPABASE_URL }}
+          PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          : "${PROJECT_URL:?Missing Supabase URL}" "${PUBLISHABLE_KEY:?Missing publishable key}"
+          curl --silent --show-error --fail --connect-timeout 5 --max-time 15 \
+            --retry 3 --retry-connrefused --retry-max-time 90 \
+            --header "apikey: $PUBLISHABLE_KEY" \
+            --output response.json "$PROJECT_URL/rest/v1/rpc/library_health"
+          jq -se '. == [true]' response.json

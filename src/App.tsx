@@ -42,6 +42,7 @@ import { connectionFailure } from "./accessPolicy";
 import { authStorageKey } from "./authRecovery";
 import { startResearchQueue } from "./research";
 const Notebooks = lazy(() => import("./Notebooks").then(m => ({ default: m.Notebooks })));
+const signInUnavailable = "Leafmark could not reach the sign-in service. Try again when the connection is available.";
 
 export default function App() {
   return <HashRouter><AccessGate /><UpdateNotice /></HashRouter>;
@@ -50,10 +51,11 @@ function AccessGate() {
   const [authenticated, setAuthenticated] = useState(!cloud);
   const [checking, setChecking] = useState(!!cloud);
   const [authError, setAuthError] = useState("");
-  const [localAccess, setLocalAccess] = useState("");
+  const [localAccess, setLocalAccess] = useState<"" | "offline" | "unavailable" | "expired">("");
+  const retryConnection = useRef(false);
   const generation = useRef(0);
   const authorizedUser = useRef<string | null>(null);
-  const verify = useCallback(async (session: Session | null) => {
+  const verify = useCallback(async (session: Session | null, unavailable = false) => {
     const request = ++generation.current;
     try {
       const bound = await db.meta.get("owner");
@@ -66,20 +68,24 @@ function AccessGate() {
       if (bound && userId && bound.value !== userId)
         throw new Error("This device contains another account's private library. Use the original account to keep your saved books.");
       const denied = (await db.meta.get("access-denied"))?.value === bound?.value;
+      if (request !== generation.current) return;
       const allowLocal = !!bound?.value && !denied;
       if (allowLocal && (!navigator.onLine || !session)) {
+        const reason = !navigator.onLine ? "offline" : unavailable ? "unavailable" : "expired";
+        authorizedUser.current = null;
+        retryConnection.current = reason !== "expired";
         setAuthenticated(true);
         setAuthError("");
-        setLocalAccess(!navigator.onLine ? "Offline. Your downloaded books and writing are available." : "Your saved library is open. Sign in to resume synchronization and research.");
+        setLocalAccess(reason);
         return;
       }
       if (!session) { authorizedUser.current = null; setAuthenticated(false); return; }
       if (bound && bound.value !== session.user.id)
         throw new Error("This device contains another account's private library. Use the original account to keep your saved books.");
-      const { data, error } = await cloud!.rpc("is_library_owner")
+      const { data, error, status } = await cloud!.rpc("is_library_owner")
         .abortSignal(AbortSignal.timeout(12000));
       if (request !== generation.current) return;
-      if (error) throw error;
+      if (error) throw Object.assign(error, { status });
       if (data !== true) {
         await db.meta.put({ key: "access-denied", value: session.user.id });
         throw new Error("This account is not the configured library owner.");
@@ -88,21 +94,27 @@ function AccessGate() {
       await db.meta.delete("access-denied");
       if (request !== generation.current) return;
       authorizedUser.current = session.user.id;
+      retryConnection.current = false;
       setAuthError("");
       setAuthenticated(true);
       setLocalAccess("");
     } catch (error) {
       if (request === generation.current) {
         const bound = await db.meta.get("owner");
-        if (bound?.value && connectionFailure(error) && (await db.meta.get("access-denied"))?.value !== bound.value) {
+        const deniedOwner = (await db.meta.get("access-denied"))?.value;
+        if (request !== generation.current) return;
+        if (bound?.value && connectionFailure(error) && deniedOwner !== bound.value) {
+          authorizedUser.current = null;
+          retryConnection.current = true;
           setAuthenticated(true);
-          setLocalAccess("Connection unavailable. Changes are saved on this device and will sync when you reconnect.");
+          setLocalAccess("unavailable");
           setAuthError("");
           return;
         }
         authorizedUser.current = null;
+        retryConnection.current = false;
         setAuthenticated(false);
-        setAuthError(messageOf(error));
+        setAuthError(connectionFailure(error) ? signInUnavailable : messageOf(error));
         throw error;
       }
     } finally {
@@ -112,7 +124,10 @@ function AccessGate() {
   useEffect(() => {
     if (!cloud) return;
     let active = true;
+    let checkingSession = false;
     const check = async () => {
+      if (checkingSession) return;
+      checkingSession = true;
       const started = generation.current;
       try {
         const bound = await db.meta.get("owner");
@@ -128,20 +143,32 @@ function AccessGate() {
           // Refresh can reject an expired token or time out before verify runs.
           // verify(null) still checks the bound/cached account and denial marker.
           const bound = await db.meta.get("owner");
-          if (bound?.value) await verify(null).catch(() => {});
-          else { setAuthError(messageOf(error)); setChecking(false); }
+          if (!active || started !== generation.current) return;
+          if (bound?.value) await verify(null, connectionFailure(error)).catch(() => {});
+          else {
+            setAuthError(connectionFailure(error) ? signInUnavailable : messageOf(error));
+            setChecking(false);
+          }
         }
+      } finally {
+        checkingSession = false;
       }
     };
     void check();
     const { data: { subscription } } = cloud.auth.onAuthStateChange((event, session) => {
       // Use the supplied session. Re-reading it after every event can race a
       // newer sign-in, and token refresh must not repeatedly gate the reader.
-      if (event === "INITIAL_SESSION" || event === "TOKEN_REFRESHED") return;
+      if (event === "INITIAL_SESSION" || (event === "TOKEN_REFRESHED" && !retryConnection.current)) return;
       if (event === "SIGNED_IN" && session?.user.id === authorizedUser.current) return;
       setTimeout(() => { if (active) void verify(session).catch(() => {}); }, 0);
     });
     window.addEventListener("online", check);
+    const retry = () => {
+      if (retryConnection.current && navigator.onLine && document.visibilityState === "visible") void check();
+    };
+    document.addEventListener("visibilitychange", retry);
+    window.addEventListener("focus", retry);
+    const retryTimer = window.setInterval(retry, 30000);
     const offline = () => { if (active) void verify(null).catch(() => {}); };
     window.addEventListener("offline", offline);
     return () => {
@@ -149,13 +176,22 @@ function AccessGate() {
       generation.current++;
       subscription.unsubscribe();
       window.removeEventListener("online", check);
+      document.removeEventListener("visibilitychange", retry);
+      window.removeEventListener("focus", retry);
+      window.clearInterval(retryTimer);
       window.removeEventListener("offline", offline);
     };
   }, [verify]);
-  useEffect(() => { if (authenticated) { const stopSync = startSync(); const stopResearch = startResearchQueue(); return () => { stopSync(); stopResearch(); }; } }, [authenticated]);
+  const cloudReady = authenticated && !localAccess;
+  useEffect(() => { if (cloudReady) { const stopSync = startSync(); const stopResearch = startResearchQueue(); return () => { stopSync(); stopResearch(); }; } }, [cloudReady]);
   if (checking) return <div className="boot"><BookOpen size={32} /><p>Opening your reading space…</p></div>;
   if (!authenticated) return <SignIn error={authError} setError={setAuthError} onSignIn={verify} />;
-  return <Shell accessNotice={localAccess && <div className="local-access-banner" role="status"><span>{localAccess}</span>{navigator.onLine && <button onClick={() => { setAuthenticated(false); setLocalAccess(""); }}>Sign in to sync</button>}</div>} />;
+  const notices = {
+    offline: "Offline. Your downloaded books and writing are available.",
+    unavailable: "Sync temporarily unavailable. Changes are saved on this device. Leafmark will retry automatically.",
+    expired: "Your saved library is open. Sign in to resume synchronization and research.",
+  };
+  return <Shell accessNotice={localAccess && <div className="local-access-banner" role="status"><span>{notices[localAccess]}</span>{localAccess === "expired" && <button onClick={() => { setAuthenticated(false); setLocalAccess(""); }}>Sign in to sync</button>}</div>} />;
 }
 function Shell({ accessNotice }: { accessNotice: ReactNode }) {
   const location = useLocation(),
@@ -280,7 +316,7 @@ function SignIn({ error, setError, onSignIn }: {
               if (error) throw error;
               await onSignIn(data.session);
             } catch (e) {
-              setError(messageOf(e));
+              setError(connectionFailure(e) ? signInUnavailable : messageOf(e));
             } finally {
               setBusy(false);
             }
