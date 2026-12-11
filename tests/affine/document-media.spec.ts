@@ -1,0 +1,117 @@
+import { test, expect, type Page } from "@playwright/test";
+import { recordWebm } from "./recording";
+
+async function drag(page:Page,touch:boolean,x:number,y:number,dx:number,dy:number) {
+  if(touch) {
+    const session=await page.context().newCDPSession(page);
+    await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+    await session.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:x+dx,y:y+dy}]});
+    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await session.detach();
+  } else {
+    await page.mouse.move(x,y);await page.mouse.down();
+    await page.mouse.move(x+dx,y+dy,{steps:8});await page.mouse.up();
+  }
+}
+
+test("Document controls fit, and sidebar undo acts on the current page",async({page})=>{
+  await page.goto("/#/notebooks");
+  const f=page.frameLocator("iframe"),para=f.locator("affine-page-root affine-paragraph").first();
+  await para.click();await page.keyboard.type("Undo from sidebar");
+  const sidebar=page.getByRole("button",{name:"Sidebar",exact:true});
+  await sidebar.click();await page.keyboard.press("Control+z");
+  await expect(para).not.toContainText("Undo from sidebar");
+  await page.keyboard.press("Control+Shift+z");await expect(para).toContainText("Undo from sidebar");
+  await para.evaluate(async(p:any)=>{
+    const w=(window as any).currentWorkspace;
+    await w.docs.changeDocTitle(p.closest("affine-page-root").store.id,"Tidal records and observations ".repeat(12));
+  });
+  await expect(f.getByTestId("title-edit-button")).toContainText("Tidal records");
+  for(const width of [1280,820,390]){
+    await page.setViewportSize({width,height:900});
+    const fits=await f.getByTestId("switch-page-mode-button").evaluate(b=>{
+      const group=b.parentElement!,other=group.lastElementChild!,title=group.nextElementSibling!;
+      const first=b.getBoundingClientRect(),second=other.getBoundingClientRect(),t=title.getBoundingClientRect();
+      return first.right<=second.left+1 && second.right<=t.left+1 && b.scrollWidth<=b.clientWidth+1;
+    });
+    expect(fits).toBeTruthy();
+  }
+});
+
+for(const kind of ["video","image"]){
+  test(kind+" wraps an editable paragraph and resizes in one undo step",async({page,hasTouch,context})=>{
+    if(process.env.AFFINE_OFFLINE_PREVIEW) {
+      await page.goto("/");await page.evaluate(()=>navigator.serviceWorker.ready);await page.reload();
+    }
+    await page.goto("/#/notebooks");
+    const f=page.frameLocator("iframe"),doc=f.locator("affine-page-root");
+    const lead=doc.locator("affine-paragraph").first(),para=doc.locator("affine-paragraph").nth(1),text="The waters of the estuary rise and fall with each tide. ".repeat(8);
+    await lead.click();await page.keyboard.type("Field notes");await page.keyboard.press("Enter");
+    await page.keyboard.insertText(text);
+    await context.grantPermissions(["clipboard-read","clipboard-write"]);
+    const data=kind==="video" ? {name:"marsh.webm",mimeType:"video/webm",buffer:Buffer.from(await recordWebm(page,hasTouch?64:96,hasTouch?96:64))} :
+      {name:"marsh.png",mimeType:"image/png",buffer:Buffer.from(await page.evaluate(()=>{
+        const c=document.createElement("canvas");c.width=160;c.height=100;return c.toDataURL().split(",")[1];
+      }),"base64")};
+    await page.getByLabel("Insert image or video").setInputFiles(data);
+    const player=doc.locator(kind==="video"?"video":"img.drag-target");
+    await player.click({position:{x:15,y:9}});
+    const options=f.getByRole("button",{name:"Media layout options"});
+    await options.click();await f.getByRole("menuitemradio",{name:"Move freely with square text wrapping"}).click();
+    await expect(doc.locator("[data-floating]")).toHaveCount(1);
+    const sides=()=>para.evaluate(p=>{
+      const box=document.querySelector("[data-floating] :is(video,img.drag-target)")!.getBoundingClientRect();
+      const words=Array.from(p.querySelectorAll("[data-v-text]")).filter(s=>s.textContent?.trim())
+        .map(s=>s.getBoundingClientRect()).filter(b=>b.top<box.bottom && b.bottom>box.top);
+      return [words.some(b=>b.right<=box.left), words.some(b=>b.left>=box.right),words.some(b=>b.right>box.left+1 && b.left<box.right-1)];
+    });
+    await expect.poll(sides).toEqual([true,true,false]);
+    const relativeTop=()=>player.evaluate(el=>el.getBoundingClientRect().top-el.closest("affine-note")!.getBoundingClientRect().top);
+    const firstTop=await relativeTop();
+    await lead.click();await page.keyboard.press("End");
+    await page.keyboard.insertText(" Field observations from the marsh.".repeat(12));
+    await expect.poll(relativeTop).toBeGreaterThan(firstTop+10);
+    await player.click({position:{x:12,y:9}});
+    const corner=f.getByRole("button",{name:"Resize bottom right"}), handle=(await corner.boundingBox())!;
+    const before=(await player.boundingBox())!;
+    await drag(page,!!hasTouch,handle.x+handle.width/2,handle.y+handle.height/2,-55,-35);
+    await expect.poll(async()=>(await player.boundingBox())!.width).toBeLessThan(before.width-25);
+    const after=(await player.boundingBox())!.width;
+    await options.focus();await page.keyboard.press("Control+z");
+    await expect.poll(async()=>Math.round((await player.boundingBox())!.width)).toBe(Math.round(before.width));
+    await page.keyboard.press("Control+y");
+    await expect.poll(async()=>Math.round((await player.boundingBox())!.width)).toBe(Math.round(after));
+    const mover=(await f.getByRole("button",{name:"Move media",exact:true}).boundingBox())!;
+    await drag(page,!!hasTouch,mover.x+mover.width/2,mover.y+mover.height/2,24,26);
+    await expect.poll(async()=>(await player.boundingBox())!.y).toBeGreaterThan(before.y+10);
+    await para.locator("[data-v-text]").first().click();
+    await page.keyboard.press("Home");await page.keyboard.type("Edited ");
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Control+c");
+    await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toContain(text.trim());
+    await page.keyboard.press("ArrowRight");
+    const modelText=()=>para.evaluate((p:any)=>p.model.props.text.toString());
+    await expect.poll(async()=>(await modelText()).replace("Edited ","")).toBe(text);
+    await expect.poll(modelText).toContain("Edited ");
+    if(kind==="video") {
+      await player.evaluate((v:HTMLVideoElement)=>v.play());
+      await expect.poll(()=>player.evaluate((v:HTMLVideoElement)=>v.currentTime)).toBeGreaterThan(0);
+    }
+    await f.getByTestId("switch-edgeless-mode-button").click();
+    await expect(f.locator("affine-edgeless-root .lm-text-line")).toHaveCount(0);
+    await f.getByTestId("switch-page-mode-button").click();await expect(doc.locator("[data-floating]")).toHaveCount(1);
+    if(process.env.AFFINE_OFFLINE_PREVIEW) await context.setOffline(true);
+    await page.reload();await expect(doc.locator("[data-floating]")).toHaveCount(1);
+    await expect.poll(modelText).toContain("Edited ");
+    await player.click({position:{x:10,y:9}});await options.click();await f.getByRole("menuitemradio",{name:"Normal",exact:true}).click();
+    await expect(doc.locator("[data-floating]")).toHaveCount(0);
+    await expect(doc.locator(".lm-text-line")).toHaveCount(0);
+    // The media remains selected after choosing Normal.
+    await options.click();
+    await f.getByRole("menuitem",{name:"Delete media"}).click();
+    await expect(player).toHaveCount(0);
+    await page.getByRole("button",{name:"Sidebar",exact:true}).click();await page.keyboard.press("Control+z");
+    await expect(player).toBeVisible();
+    await expect.poll(modelText).toContain("Edited ");
+  });
+}

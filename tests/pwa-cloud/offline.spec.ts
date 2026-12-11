@@ -31,7 +31,7 @@ test("an authenticated production install opens offline with an expired session 
     await expect(page.locator(".library-page")).toBeVisible();
     await page.locator("input[type=file]").setInputFiles({ name: "offline-auth.pdf", mimeType: "application/pdf", buffer: textPdf(["The universe is expanding."]) });
     await expect(page.locator(".book-card")).toHaveCount(1);
-    await page.goto(new URL("#/notebooks", baseURL!).href);
+    await page.goto(new URL("#/notebooks?view=notes", baseURL!).href);
     await page.getByRole("button", { name: "New notebook", exact: true }).click(); await page.getByLabel("Notebook name").fill("Authenticated offline notebook"); await page.getByRole("button", { name: "Create notebook", exact: true }).click();
     await page.getByRole("button", { name: "New page", exact: true }).click(); await page.getByRole("textbox", { name: "Topic note title" }).fill("Offline writing"); await page.getByRole("textbox", { name: "Topic note content" }).fill("Saved before the offline restart."); await page.getByRole("button", { name: "Save now", exact: true }).click(); await expect(page.locator(".topic-save-status")).toContainText("Saved on this device");
     await page.evaluate(async () => { await navigator.serviceWorker.ready; });
@@ -49,7 +49,7 @@ test("an authenticated production install opens offline with an expired session 
     await offlinePage.goto(baseURL!); await expect(offlinePage.locator(".library-page")).toBeVisible(); await expect(offlinePage.locator(".book-card")).toHaveCount(1);
     await expect(offlinePage.getByRole("button", { name: "Open my library" })).toHaveCount(0);
     await offlinePage.locator(".book-cover-link").click(); await expect(offlinePage.locator(".textLayer")).toContainText("universe");
-    await offlinePage.goto(new URL("#/notebooks", baseURL!).href); await offlinePage.getByRole("button", { name: /^Offline writing/ }).click();
+    await offlinePage.goto(new URL("#/notebooks?view=notes", baseURL!).href); await offlinePage.getByRole("button", { name: /^Offline writing/ }).click();
     await expect(offlinePage.getByRole("textbox", { name: "Topic note content" })).toContainText("before the offline restart");
     await offlinePage.getByRole("textbox", { name: "Topic note content" }).fill("Edited while fully offline."); await offlinePage.getByRole("button", { name: "Save now", exact: true }).click(); await expect(offlinePage.locator(".topic-save-status")).toContainText("Saved on this device");
     await offlinePage.getByRole("button", {name:"Page options",exact:true}).click();

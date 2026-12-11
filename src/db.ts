@@ -165,6 +165,17 @@ export async function resolveStoredConflicts() {
   for (const conflict of await db.conflicts.toArray()) await acceptRemote(conflict.remote);
 }
 export async function clearPrivateData() {
+  for (const { value: id } of await db.meta.where("key").startsWith("affine-workspace:").toArray()) {
+    if (!/^leafmark-[a-f0-9]{32}$/.test(id)) continue;
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase("local:workspace:" + id);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error("Close other notebook tabs before clearing private data."));
+    });
+    for (const key of Object.keys(localStorage)) if (key.includes(id) ||
+      (["last_workspace_id", "affine-local-workspace"].includes(key) && localStorage.getItem(key)?.includes(id))) localStorage.removeItem(key);
+  }
   await db.transaction("rw", db.tables, async () => {
     for (const table of db.tables) await table.clear();
   });

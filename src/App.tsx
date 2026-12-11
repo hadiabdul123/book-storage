@@ -6,6 +6,7 @@ import {
   HashRouter,
   Link,
   NavLink,
+  Navigate,
   Route,
   Routes,
   useLocation,
@@ -42,6 +43,7 @@ import { connectionFailure } from "./accessPolicy";
 import { authStorageKey } from "./authRecovery";
 import { startResearchQueue } from "./research";
 const Notebooks = lazy(() => import("./Notebooks").then(m => ({ default: m.Notebooks })));
+const AffineTrial = lazy(() => import("./AffineTrial").then(m => ({ default: m.AffineTrial })));
 const signInUnavailable = "Leafmark could not reach the sign-in service. Try again when the connection is available.";
 
 export default function App() {
@@ -206,6 +208,8 @@ function Shell({ accessNotice }: { accessNotice: ReactNode }) {
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [menu]);
+  const notebookParams = new URLSearchParams(location.search);
+  const originalView = ["note", "view", "notebook", "section", "q", "np", "thread", "book", "drawing", "media"].some(key => notebookParams.has(key));
   const research = location.pathname === "/notebooks" && new URLSearchParams(location.search).get("view") === "research";
   const sync = useSyncExternalStore(subscribeSync, syncSnapshot);
   const conflicts = useLiveQuery(() => db.conflicts.count(), []) || 0;
@@ -229,7 +233,7 @@ function Shell({ accessNotice }: { accessNotice: ReactNode }) {
             {([
               ["/", LibraryBig, "Library", location.pathname === "/"],
               ["/notes", Highlighter, "Highlights", location.pathname === "/notes"],
-              ["/notebooks", NotebookPen, "Notebooks", location.pathname === "/notebooks" && !research],
+              ["/notebooks", NotebookPen, "Notebooks", location.pathname.startsWith("/notebooks") && !research],
               ["/notebooks?view=research", Search, "Research", research],
               ["/settings", Settings2, "Settings", location.pathname === "/settings"],
             ] as const).map(([path, Icon, label, active]) =>
@@ -258,9 +262,10 @@ function Shell({ accessNotice }: { accessNotice: ReactNode }) {
       <div className="app-content">
         {accessNotice}
         <Routes>
+          <Route path="/notebooks/trial" element={<Navigate replace to={"/notebooks" + (location.search || "?resume=1")} />} />
           <Route path="/" element={<Library notify={notify} />} />
           <Route path="/notes" element={<Notes />} />
-          <Route path="/notebooks" element={<Suspense fallback={<p className="notice" role="status">Opening notebooks…</p>}><Notebooks /></Suspense>} />
+          <Route path="/notebooks" element={<Suspense fallback={<p className="notice" role="status">Opening notebooks…</p>}>{originalView ? <Notebooks /> : <AffineTrial key={notebookParams.get("copy") ?? notebookParams.get("resume") ?? ""} />}</Suspense>} />
           <Route path="/settings" element={<Settings notify={notify} />} />
           <Route path="/read/:id" element={<Reader notify={notify} />} />
           <Route path="*" element={<Library notify={notify} />} />

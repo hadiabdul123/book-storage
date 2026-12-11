@@ -3,7 +3,7 @@ import { wavFixture } from "../helpers/audio-fixture";
 import { textPdf } from "../helpers/text-pdf";
 
 async function openNote(page: Page) {
-  await page.goto("/#/notebooks");
+  await page.goto("/#/notebooks?view=notes");
   await page.getByRole("button", { name: "New notebook" }).click();
   await page.getByLabel("Notebook name").fill("Field journal");
   await page.getByRole("button", { name: "Create notebook" }).click();
@@ -404,7 +404,7 @@ test("holding a notebook image on a phone opens attachment actions", async ({ pa
   await expect(page.getByRole("menuitem", { name: "Move to Trash" })).toBeVisible();
 });
 
-test("peeking at pages preserves the selected words and the writing column", async ({page}, info) => {
+test("moving along the writing edge leaves navigation closed and preserves selected words", async ({page}, info) => {
   test.skip(info.project.name !== "desktop", "Requires a fine hover pointer");
   await openNote(page);
   const editor = page.getByLabel("Topic note content");
@@ -413,7 +413,7 @@ test("peeking at pages preserves the selected words and the writing column", asy
   const selection = () => page.evaluate(() => window.getSelection()?.toString());
   const before = await editor.boundingBox();
   await page.mouse.move(3,160);
-  await expect(page.getByLabel("Notebook pages")).toBeVisible();
+  await expect(page.getByLabel("Notebook pages")).toBeHidden();
   await page.mouse.move(900,160);
   await expect(page.getByLabel("Notebook pages")).toBeHidden();
   expect(await editor.boundingBox()).toEqual(before);

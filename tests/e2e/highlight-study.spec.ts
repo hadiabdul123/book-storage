@@ -199,7 +199,7 @@ test("an unfiled passage opens on the board and keeps its source in a notebook",
   await page.getByLabel("Note title").fill("Source notes");
   await page.getByRole("button",{name:"Save excerpt"}).click();
   await page.getByRole("button",{name:"Done"}).click();
-  await page.goto("/#/notebooks");
+  await page.goto("/#/notebooks?view=notes");
   await page.locator(".notebook-pages .workspace-item > button:first-child").filter({hasText:"Source notes"}).click();
   const editor = page.getByLabel("Topic note content");
   await expect(editor).toContainText("A passage to keep");

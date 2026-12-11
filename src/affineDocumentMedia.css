@@ -1,0 +1,60 @@
+/* AFFiNE loads its icon-button stylesheet after the trial styles. */
+[role=radiogroup]:has([data-testid="switch-page-mode-button"]) { flex: 0 0 auto !important; width: max-content !important; }
+@media(min-width: 580px) {
+  [role=radiogroup] [data-testid="switch-page-mode-button"],
+  [role=radiogroup] [data-testid="switch-edgeless-mode-button"] {
+    flex: none !important; width: max-content !important; gap: 4px; padding-inline: 7px;
+  }
+  [role=radiogroup] [data-testid="switch-page-mode-button"]::after,
+  [role=radiogroup] [data-testid="switch-edgeless-mode-button"]::after { content: attr(aria-label); position: relative; font-size: 12px; }
+}
+[data-testid="switch-page-mode-button"], [data-testid="switch-edgeless-mode-button"] { white-space: nowrap; }
+.lm-wrap-container { position: relative; }
+.lm-doc-media { width: min(100%, var(--lm-width)) !important; display: block; }
+.lm-doc-media[data-floating] { position: absolute !important; z-index: 2; left: var(--lm-left); top: var(--lm-top); margin: 0 !important; }
+affine-page-root .lm-doc-media .affine-block-component,
+affine-page-root .lm-doc-media .affine-attachment-container { margin: 0 !important; }
+affine-page-root .lm-doc-media .resizable-img,
+affine-page-root .lm-doc-media .affine-attachment-embed-container { width: 100% !important; height: auto !important; }
+affine-page-root .lm-doc-media video { width: 100% !important; height: auto !important; display: block; }
+.lm-media-frame { position: fixed; pointer-events: none; outline: 2px solid #387bb7; z-index: 30; box-sizing: border-box; }
+.lm-media-frame[hidden], .lm-media-menu[hidden] { display: none; }
+.lm-media-frame button { pointer-events: auto; cursor: pointer; color: #24435c; font: 500 13px system-ui; background: white; border: 1px solid #adc0cf; border-radius: 5px; padding: 4px 8px; }
+.lm-media-bar { position: absolute; bottom: calc(100% + 5px); right: 0; display: flex; gap: 4px; }
+.lm-media-menu { pointer-events: auto; position: absolute; right: 0; top: 100%; display: grid; width: max-content; padding: 4px; background: white; border: 1px solid #cad6de; border-radius: 6px; box-shadow: 0 3px 12px #0002; }
+.lm-media-menu button { border: none; text-align: left; }
+.lm-media-menu button[aria-checked=true] { background: #e8f2fa; }
+.lm-media-frame [data-corner] { position: absolute; padding: 0; width: 20px; height: 20px; border: 0; background: transparent; touch-action: none; transform: translate(-50%, -50%); }
+.lm-media-frame [data-corner]::after { content: ''; display: block; margin: auto; width: 9px; height: 9px; border-radius: 2px; background: white; border: 1px solid #387bb7; }
+.lm-media-frame [data-corner^=n] { top: 0; }
+.lm-media-frame [data-corner^=s] { top: 100%; }
+.lm-media-frame [data-corner$=w] { left: 0; }
+.lm-media-frame [data-corner$=e] { left: 100%; }
+.lm-media-frame :is([data-corner=nw],[data-corner=se]) { cursor: nwse-resize; }
+.lm-media-frame :is([data-corner=ne],[data-corner=sw]) { cursor: nesw-resize; }
+.lm-media-frame [data-move] { cursor: grab; touch-action: none; }
+v-line.lm-text-line { position: relative; height: var(--lm-line-height); }
+v-line.lm-text-line [data-v-text=true], v-line.lm-text-line [data-lm-atom] { position: absolute; white-space: pre !important; left: var(--lm-x); top: var(--lm-y); width: max-content; }
+
+.lm-media-frame [data-edge] { display: none; position: absolute; pointer-events: auto; touch-action: none; cursor: grab; }
+.lm-media-frame[data-floating] [data-edge] { display: block; }
+.lm-media-frame [data-edge=top], .lm-media-frame [data-edge=bottom] { left: 8px; right: 8px; height: 8px; }
+.lm-media-frame [data-edge=top] { top: -6px; }
+.lm-media-frame [data-edge=bottom] { bottom: -6px; }
+.lm-media-frame [data-edge=left], .lm-media-frame [data-edge=right] { top: 8px; bottom: 8px; width: 8px; }
+.lm-media-frame [data-edge=left] { left: -6px; }
+.lm-media-frame [data-edge=right] { right: -6px; }
+affine-page-root .lm-doc-media[data-floating] img.drag-target { cursor: grab; touch-action: none; }
+body:has(.lm-media-frame:not([hidden])) affine-page-root .affine-page-selected-embed-rects-container { visibility: hidden; }
+[role=radiogroup]:has([data-testid="switch-page-mode-button"]) + [data-testid="title-edit-button"] { min-width: 0; overflow: hidden; }
+[data-testid="title-edit-button"][data-editing="false"] > div,
+[data-testid="title-edit-button"][data-editing="false"] > div > div { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Drag the canvas object by its picture. Leave the native playback strip
+   directly reachable, including the player's explicit fullscreen control. */
+affine-edgeless-attachment .affine-attachment-embed-container:has(> video)::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 min(64px, 42%);
+  cursor: move;
+}

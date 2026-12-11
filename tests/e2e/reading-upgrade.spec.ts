@@ -378,7 +378,7 @@ test("PDF ink survives reopening, supports undo and exports a separate marked PD
   await page.locator(".notes-passage-list section button").first().click(); await expect(page.locator(".ink-preview path")).toHaveCount(2);
 });
 test("notebook sections, text highlighting and inline drawings persist", async ({ page }) => {
-  await page.goto("/#/notebooks"); await page.getByRole("button", { name: "New notebook", exact: true }).click();
+  await page.goto("/#/notebooks?view=notes"); await page.getByRole("button", { name: "New notebook", exact: true }).click();
   await page.getByLabel("Notebook name").fill("Study notebook"); await page.getByRole("button", { name: "Create notebook", exact: true }).click();
   const newSection = page.getByRole("button", { name: "New section", exact: true });
   if (!(await newSection.isVisible())) await page.getByRole("button", { name: "Pages", exact: true }).click();

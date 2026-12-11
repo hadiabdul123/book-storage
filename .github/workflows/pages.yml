@@ -40,6 +40,9 @@ jobs:
           - suite: desktop-phone
             script: test:e2e
             browsers: chromium
+          - suite: notebook
+            script: test:notebook
+            browsers: chromium
           - suite: tablet
             script: test:tablet
             browsers: chromium webkit
@@ -61,6 +64,8 @@ jobs:
         run: npm ci
       - name: Install browsers
         run: npx playwright install --with-deps ${{ matrix.browsers }}
+      - name: Prepare pinned notebook frontend
+        run: npm run trial:prepare
       - name: Run browser suite
         run: npm run ${{ matrix.script }}
       - uses: actions/upload-artifact@v4

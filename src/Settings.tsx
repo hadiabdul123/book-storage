@@ -38,7 +38,7 @@ export function Settings({ notify }: { notify: (m: string) => void }) {
             .toArray(),
         [],
       ) || [],
-    pending = useLiveQuery(() => db.outbox.count(), []) || 0;
+    pending = useLiveQuery(async () => await db.outbox.count() + await db.meta.where("key").startsWith("affine-pending:").count(), []) || 0;
   const [storage, setStorage] = useState<StorageEstimate>({}),
     [account, setAccount] = useState(""),
     [backup, setBackup] = useState(false);

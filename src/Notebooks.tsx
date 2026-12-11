@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { NotebookPen, Plus, Search, Trash2, Download, Sparkles, PanelLeft, Maximize2, ArrowUp, ArrowDown } from "lucide-react";
 import { db, get, list, save } from "./db";
 import { now, uid } from "./model";
@@ -21,6 +21,7 @@ import type { NotebookNote } from "./researchTypes";
 import "./research.css";
 
 export function Notebooks() {
+  const navigate = useNavigate();
   const notebooks = useLiveQuery(async () => (await list("notebook")).sort(orderedNotebooks), []) || [];
   const notes = useLiveQuery(() => list("notebook-note"), []) || [];
   const sections = useLiveQuery(() => list("notebook-section"), []) || [];
@@ -40,11 +41,10 @@ export function Notebooks() {
   const [sectionId, setSectionId] = useState("");
   const [navigator, setNavigator] = useState(false), [focus, setFocus] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [peek, setPeek] = useState(false);
   const drawer = useRef<HTMLDivElement>(null);
   const pagesButton = useRef<HTMLButtonElement>(null);
-  const drawerOpen = navigator || peek;
-  const closeDrawer = () => { setNavigator(false); setPeek(false); };
+  const drawerOpen = navigator;
+  const closeDrawer = () => setNavigator(false);
   useEffect(() => {
     if (!drawerOpen) return;
     const escape = (event: KeyboardEvent) => {
@@ -58,20 +58,10 @@ export function Notebooks() {
       const target = event.target as Element;
       if (!drawer.current?.contains(target) && !pagesButton.current?.contains(target) && !target.closest("dialog,[role=menu]")) closeDrawer();
     };
-    // The browser can move straight from the reveal edge to the editor before
-    // dispatching an enter/leave pair on the newly displayed drawer.
-    const move = (event: PointerEvent) => {
-      if (event.pointerType !== "mouse" || navigator || !peek || !drawer.current) return;
-      const bounds = drawer.current.getBoundingClientRect();
-      if (event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) {
-        if (!drawer.current.contains(document.activeElement)) setPeek(false);
-      }
-    };
-    document.addEventListener("pointermove",move,{passive:true});
     document.addEventListener("keydown",escape);
     document.addEventListener("pointerdown",outside);
-    return () => {document.removeEventListener("pointermove",move); document.removeEventListener("keydown",escape); document.removeEventListener("pointerdown",outside);};
-  }, [drawerOpen, navigator, peek]);
+    return () => { document.removeEventListener("keydown",escape); document.removeEventListener("pointerdown",outside); };
+  }, [drawerOpen]);
   const currentSections = sections.filter(s => s.notebookId === currentId).sort(orderedSections);
   const currentSection = activeNote ? noteSection(activeNote) : currentSections.some(s => s.id === (params.get("section") || sectionId)) ? (params.get("section") || sectionId) : defaultSectionId(currentId);
   const query = params.get("q") || "";
@@ -86,6 +76,12 @@ export function Notebooks() {
   const run = (action: () => Promise<unknown>) => { setError(""); void action().catch(e => setError(e.message)); };
   useEffect(() => { if (currentId) run(() => ensureNotebookSection(currentId)); }, [currentId]);
   async function flushActive() { if (activeNote && !(await flushTopicNote(activeNote.id))) throw new Error("Save your writing before changing this page."); }
+  const openTrial = () => run(async () => {
+    await flushActive();
+    const { copyForAffine } = await import("./affineTrialCopy");
+    const copy = /^trial-[0-9a-f]{32}$/.test(currentId) ? currentId : await copyForAffine(currentId);
+    navigate("/notebooks?copy=" + encodeURIComponent(copy));
+  });
   async function openPageStudy() {
     await flushActive();
     const related = (await list("research-thread")).filter(study => study.notebookId === currentId && !study.bookId && !study.selection)
@@ -153,12 +149,10 @@ export function Notebooks() {
     {error && <p className="notice" role="status">{error}</p>}
     {research && <nav className="workspace-tabs" role="tablist" aria-label="Notebook workspace"><button role="tab" aria-selected={!research} onClick={() => setResearch(false)}>Notes</button><button role="tab" aria-selected={research} onClick={() => setResearch(true)}>Research</button></nav>}
     {research ? <ResearchBrowser /> : <div className="notebook-layout">
-      {activeNote && focus && <div className="writing-edge" aria-hidden="true" onPointerEnter={e => {
-        if (e.pointerType === "mouse" && !e.buttons) setPeek(true);
-      }} />}
-      <div className="notebook-navigation" ref={drawer} onPointerLeave={() => {if (!navigator && !drawer.current?.contains(document.activeElement)) setPeek(false);}}>
+      <div className="notebook-navigation" ref={drawer}>
       <aside className="notebook-list" aria-label="Notebooks and notes">
         <div className="rail-heading"><strong>Notebooks</strong><button aria-label="New notebook" onClick={() => {setTitle("");setCreating(true);}}><Plus size={16}/></button></div>
+        {current && <button className="text-button" onClick={openTrial}>Open independent copy</button>}
         {drawerOpen && activeNote && <button className="text-button" onClick={() => run(async () => { await flushActive(); setParams({notebook:currentId,section:currentSection}); closeDrawer(); })}>Browse notebooks</button>}
         {drawerOpen && activeNote && <button className="text-button" aria-label="Close notebook navigation" onClick={closeDrawer}>Close navigation</button>}
         <label className="search-field"><Search size={16} /><input aria-label="Find a notebook" placeholder="Find a notebook" value={notebookQuery} onChange={e => setNotebookQuery(e.target.value)} /></label>
@@ -182,7 +176,20 @@ export function Notebooks() {
           await flushActive(); setSectionId(section.id); setParams({ section: section.id, np: "1" }); setNavigator(false);
         })}><span className="section-tab" /><strong>{section.title}</strong><small>{notes.filter(n => noteSection(n) === section.id).length}</small></button></ItemMenu>)}</nav>
         <button className="text-button" disabled={!current} onClick={() => { const title = prompt("Section name"); if (title?.trim() && current) run(async () => { await flushActive(); const section = { id: uid(), notebookId: current.id, title: title.trim().slice(0, 200), order: Math.max(0, ...currentSections.map(s => s.order)) + 1, createdAt: now() }; await save("notebook-section", section); setSectionId(section.id); setParams({ section: section.id, np: "1" }); setNavigator(false); }); }}><Plus size={15} />New section</button>
-        <details className="notebook-options"><summary>Notebook options</summary>{backupControls}</details>
+        <details className="notebook-options"><summary>Notebook options</summary>{backupControls}
+          <button onClick={() => run(async () => {
+            const { notebookFileBackup } = await import("./notebookFileBackup");
+            const url = URL.createObjectURL(await notebookFileBackup());
+            const a = document.createElement("a"); a.href = url; a.download = "leafmark-notebooks-with-media.zip"; a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+          })}>Back up Leafmark notebooks with media</button>
+          <label className="text-button notebook-import">Restore notebooks with media<input type="file" accept=".zip" onChange={e => {
+            const file = e.target.files?.[0]; e.target.value = ""; if (file) run(async () => {
+              const { restoreNotebookFiles } = await import("./notebookFileBackup");
+              const result = await restoreNotebookFiles(file); setError("Restored " + result.restored + " records and checked attachment originals.");
+            });
+          }}/></label>
+        </details>
       </aside>
       <aside className="notebook-pages" aria-label="Notebook pages">
         <header className="pages-heading"><h1>{current?.title || "Notebooks"}</h1><button className="secondary" onClick={addNote}><Plus size={16}/>New page</button></header>
@@ -201,9 +208,15 @@ export function Notebooks() {
       </div>
       <main className="notebook-detail">
         <header className="notebook-detail-actions">
-          <button className="text-button notebook-navigator-toggle" ref={pagesButton} aria-expanded={drawerOpen} onMouseDown={e => e.preventDefault()} onClick={() => {setPeek(false); setNavigator(!navigator);}}><PanelLeft size={17} />Pages</button>
+          <button className="text-button notebook-navigator-toggle" ref={pagesButton} aria-expanded={drawerOpen} onMouseDown={e => e.preventDefault()} onClick={() => setNavigator(!navigator)}><PanelLeft size={17} />Pages</button>
           <span>{current?.title || "Notebooks"} / {currentSections.find(s => s.id === currentSection)?.title || "Notes"}</span>
           <div className="button-row">
+            {params.has("workspace") && <button className="text-button" onClick={() => run(async () => {
+              await flushActive();
+              const workspace = params.get("workspace")!;
+              navigate(/^trial-[0-9a-f]{32}$/.test(workspace) ? "/notebooks?copy="+encodeURIComponent(workspace) : "/notebooks");
+            })}>Back to Notebooks</button>}
+            <button className="text-button" onClick={() => run(async () => { await flushActive(); navigate("/"); })}>Back to Library</button>
             <button className="text-button writer-extra" aria-label="Focus notebook page" aria-pressed={focus} onClick={() => { setFocus(!focus); setNavigator(false); }}><Maximize2 size={17} /></button>
             <button className="text-button writer-extra" aria-pressed={research} onClick={() => run(openPageStudy)}><Sparkles size={17} />Research</button>
             {activeNote && <button className="text-button writing-tools-toggle" aria-expanded={toolsOpen} onMouseDown={e => e.preventDefault()} onClick={() => setToolsOpen(!toolsOpen)}>Page options</button>}

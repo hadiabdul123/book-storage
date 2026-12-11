@@ -2,6 +2,18 @@
 
 A personal React + TypeScript reading PWA for Windows and Android. EPUB, PDF, and DOCX import; a cover bookshelf and collections; linked highlights and notes; offline downloads; and Supabase synchronization. Original interface inspired by BookFusion’s organization and reading workflow.
 
+## Notebook workspace
+
+Run `npm run dev` to open Leafmark with the checksum-verified AFFiNE 0.27.4 editor. **Notebooks** resumes your last regular page. Each page opens first in Document view. Use the Document and Canvas buttons in the editor header to switch views of that same page. Leafmark remembers the view for each page on this device.
+
+Open **Sidebar** to create and rename pages or nested folders. Drag a page or folder onto a folder to move it. **Back to Library** returns to Leafmark. **Page links** in the sidebar shows links to and from the current page.
+
+Use **Insert media**, drop a file, or paste an image or video. In Document view, click the media and open its three-dot menu to choose **Normal** or **Move freely ? Wrap text**. Drag a corner to resize, or use **Move** to place wrapped media between lines of text. Ctrl+Z undoes a completed move or resize, including from the notebook sidebar. On the canvas you can move and resize media individually. Double-click a canvas note to write, press Enter to add a paragraph, and drag the paragraph's side handle to change its order. Use the canvas pen to draw, then select a stroke to move, resize, or delete it. Drag an arrow or template from the canvas picker to place it.
+
+Existing notebooks, sections, and pages appear in **Sidebar**. Opening a plain page imports its paragraphs once. Pages with handwriting, media, formatting, or citations open directly in the original Leafmark paper editor. **Manage saved notebooks** opens the original notebook tools, including backups. Existing independent copies are listed under their own names.
+
+Both development and production builds prepare the pinned editor. It loads when you open Notebooks. Document and Canvas sync uses the signed-in Leafmark account and the private bucket defined in `20261211190458_affine_trial_storage.sql`. Open the workspace online before reopening it offline.
+
 ## Current verification status
 
 Dependency installation has been repaired after the move to the C drive. The reader now includes formatted PDF page notebooks, one/two-page reading modes, and a bundled offline English dictionary. See [verification notes](docs/VERIFICATION.md) for test results and remaining release gates. The live private Supabase schema and owner allowlist are configured; database access controls and anonymous API rejection have passed. Owner sign-in and a real book upload are verified, and the user confirmed the same book appears and opens on the phone. Physical Android offline restart, touch selection, and two-device annotation/conflict behavior still need verification.

@@ -86,7 +86,6 @@
 .app .notebook-focus.navigator-open .notebook-navigation { display:flex; flex-direction:column; position:absolute; top:56px; bottom:0; left:0; z-index:12; width:min(390px,92%); background:var(--surface); border:1px solid var(--line); box-shadow:4px 5px 15px #25251f18; overflow:auto; }
 .app .notebook-focus.navigator-open .notebook-navigation > aside { flex:none; height:auto; overflow:visible; display:flex; position:static; padding:14px; }
 .app .notebook-focus.navigator-open .notebook-navigation .pages-heading h1 { font-size:24px; }
-.writing-edge { position:absolute; z-index:10; top:56px; bottom:0; left:0; width:12px; }
 .study-path { display:block; border:0; background:transparent; color:var(--muted); padding:6px 0; text-align:left; }
 .study-notebook .page-date { display:none; }
 .study-notebook .note-paper-column,.study-notebook .notebook-paper { border:0; box-shadow:none; background:transparent; padding:4px; }
@@ -116,7 +115,6 @@
   .app .workspace-writing.notebook-focus .notebook-detail-actions { padding:0 8px; grid-template-columns:auto 1fr auto; }
   .notebook-detail-actions > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:center; }
 }
-@media(hover:none) { .writing-edge { display:none; } }
 
 .board-subtitle { flex-basis:100%; color:var(--muted); margin:0; font-size:15px; }
 .app .workspace-writing.notebook-focus .note-paper-column { max-width: min(100%, 740px); }

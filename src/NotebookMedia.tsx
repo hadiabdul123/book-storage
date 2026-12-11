@@ -129,6 +129,8 @@ export function NotebookMedia({ media, cue, selected, onTimestamp, onMove, onSel
   const clampWidth = (width: number) => Math.min(maxWidth, Math.max(.16, width));
   const currentWidth = free?.width ?? media.displayWidth ?? 1;
   const shownWidth = previewWidth ?? currentWidth;
+  const aspect = media.sheetLayout?.aspect;
+  const displayStyle = aspect ? { width: "100%", height: "auto", maxHeight: "none", aspectRatio: String(aspect), objectFit: image ? "fill" as const : "contain" as const } : undefined;
   function beginResize(event: PointerEvent<HTMLButtonElement>) {
     if (event.button !== 0 || !block.current) return;
     const paper = block.current.closest(".notebook-paper")?.getBoundingClientRect().width;
@@ -153,7 +155,7 @@ export function NotebookMedia({ media, cue, selected, onTimestamp, onMove, onSel
   }
   return <figure className={`note-media${image ? " is-image" : ""}${selected ? " is-selected" : ""}${previewWidth === undefined ? "" : " is-resizing"}`} ref={block} aria-label={`Attachment: ${media.title}`} data-media-id={media.id}
     data-sized={previewWidth !== undefined || media.displayWidth !== undefined ? "" : undefined}
-    style={resizable ? { width: `${(free ? shownWidth / free.width : shownWidth) * 100}%` } : undefined}>
+    style={resizable ? { translate: media.sheetLayout && !free ? `${(media.sheetLayout.dx || 0) * 100}cqw ${(media.sheetLayout.dy || 0) * 100}cqw` : undefined, width: `${(free ? shownWidth / free.width : shownWidth) * 100}%` } : undefined}>
     <ItemMenu title={media.title} className="notebook-media-menu" touch actions={[
       { label: selected ? "Deselect attachment" : "Select attachment", run: onSelect },
       { label: floating ? "Return to text flow" : "Move freely", run: onFree },
@@ -169,8 +171,8 @@ export function NotebookMedia({ media, cue, selected, onTimestamp, onMove, onSel
       { label: "Rename", run: () => setRename(true) },
       { label: "Move to Trash", danger: true, run: () => { if (confirm(`Move “${media.title}” to Trash?`)) void run(() => change({}, true)); } },
     ]}><div className="note-media-player">
-      {source && (image ? <img key={source} src={source} alt={media.title} draggable={!floating} onDragStart={startDrag} onError={failedPreview} /> :
-        <Player key={source} ref={element => { player.current = element; }} controls preload="metadata" src={source} onLoadedMetadata={seek} onCanPlay={seek} onError={failedPreview} />)}
+      {source && (image ? <img style={displayStyle} key={source} src={source} alt={media.title} draggable={!floating} onDragStart={startDrag} onError={failedPreview} /> :
+        <Player style={displayStyle} key={source} ref={element => { player.current = element; }} controls preload="metadata" src={source} onLoadedMetadata={seek} onCanPlay={seek} onError={failedPreview} />)}
       {!source && visible && !error && <p role="status">Opening attachment…</p>}
       <button className="note-media-handle" type="button" aria-label={`Drag ${media.title}`}
         onPointerDown={onDrag} onClick={e => { e.stopPropagation(); if (!e.detail) onSelect(); }}><GripVertical size={17} /></button>

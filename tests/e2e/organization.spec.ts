@@ -75,7 +75,7 @@ test("large libraries use source IDs, bounded lists, complete exports and resear
   await filteredPassage.click();
   await expect(page.getByRole("dialog", { name: "Quote card" })).toContainText("in book 0");
   await page.reload(); await expect(page.locator(".annotation-card")).toContainText("in book 0");
-  await page.goto("/#/notebooks");
+  await page.goto("/#/notebooks?view=notes");
   const noteRows = page.getByRole("complementary", { name: "Notebook pages" }).locator("nav .workspace-item > button:first-child");
   await expect(noteRows).toHaveCount(50);
   await noteRows.first().click();

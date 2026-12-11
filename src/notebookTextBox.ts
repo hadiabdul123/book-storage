@@ -29,12 +29,12 @@ export function selectedTextBox(editor: Editor) {
   return { at: $from.before(), node: $from.parent, box: $from.parent.attrs.textBox as TextBox };
 }
 
-export function insertTextBox(editor: Editor) {
+export function insertTextBox(editor: Editor, box: TextBox = defaults) {
   const tr = editor.state.tr;
   const { $to } = tr.selection;
   const at = $to.depth ? $to.after(1) : $to.pos;
   const paragraph = editor.schema.nodes.paragraph;
-  tr.insert(at, paragraph.create({ textBox: defaults, inkAnchor: uid() }));
+  tr.insert(at, paragraph.create({ textBox: box, inkAnchor: uid() }));
   if (at + 2 === tr.doc.content.size) tr.insert(at + 2, paragraph.create());
   editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, at + 1)).scrollIntoView());
   editor.view.focus();

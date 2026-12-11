@@ -1,0 +1,31 @@
+﻿.affine-trial { position: relative; display: flex; flex-direction: column; height: 100dvh; background: white; color: #27323a; }
+.app:has(.affine-trial) > .common-header { display: none; }
+.affine-trial > nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 48px; padding: 4px 14px; border-bottom: 1px solid #e3e7e9; }
+.affine-trial > nav :is(button,a), .sheet-pages :is(button,a) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 5px 9px; border: 0; border-radius: 5px; color: inherit; background: transparent; font: inherit; font-size: 14px; text-decoration: none; }
+.affine-trial > nav :is(button,a):hover, .sheet-pages :is(button,a):hover { background: #f0f3f5; }
+.notebook-layout-native { position: relative; display: flex; flex: 1; min-height: 0; }
+.notebook-stage { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.notebook-stage iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+.notebook-stage > [role] { padding: 8px 16px; }
+.sheet-pages { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; width: clamp(218px,23vw,305px); padding: 14px; overflow: auto; background: white; border-right: 1px solid #dce2e5; }
+.sheet-pages header { display: flex; align-items: center; justify-content: space-between; }
+.sheet-pages > :is(button,a), .sheet-pages .tree-row > button:first-child { justify-content: flex-start; text-align: left; }
+.sheet-notice { display: flex; align-items: center; gap: 10px; }
+.sheet-links { max-height: 45vh; padding: 8px 10px; overflow: auto; border-block: 1px solid #dce2e5; }
+.sheet-links strong, .sheet-links button { display: block; }
+.sheet-links p { margin: 4px 0 10px; font-size: 14px; }
+.notebook-tree { flex: 1; min-height: 70px; overflow: auto; }
+.notebook-tree ul { margin: 0; padding: 0; list-style: none; }
+.notebook-tree li ul { margin-inline-start: 12px; padding-inline-start: 4px; border-inline-start: 1px solid #dce2e5; }
+.tree-row, .tree-actions { display: flex; align-items: center; }
+.tree-row[data-active=true] { border-radius: 5px; background: #eaf0f4; }
+.tree-row > button:first-child { flex: 1; overflow-wrap: anywhere; }
+.tree-row > button + button { opacity: .75; }
+@media (max-width: 759px) {
+  .sheet-pages { position: absolute; z-index: 5; inset: 0 auto 0 0; width: min(300px,85vw); box-shadow: 4px 0 14px #26354422; }
+}
+
+.saved-notebook summary { cursor: pointer; padding: 5px 2px; font-weight: 600; overflow-wrap: anywhere; }
+.saved-notebook details { margin-inline-start: 12px; }
+.sheet-pages .saved-notebook button { display: flex; width: 100%; justify-content: flex-start; text-align: start; overflow-wrap: anywhere; }
+.saved-notebook [aria-current="page"] { background: #eaf0f4; }

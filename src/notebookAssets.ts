@@ -28,6 +28,7 @@ export type NotebookMedia = {
   hash: string;
   createdAt: string;
   placement?: MediaPlacement;
+  sheetLayout?: {layer?:"back"|"front";stretch?:boolean;aspect?:number;dx?:number;dy?:number};
   displayWidth?: number;
   purgedAt?: string;
 };
@@ -42,6 +43,9 @@ export const validMedia = (value: NotebookMedia) => assetId(value.noteId) && ass
   typeof value.title === "string" && !!value.title.trim() && value.title.length <= 200 &&
   Object.hasOwn(mediaTypes, value.extension) && Number.isInteger(value.size) && value.size > 0 && value.size <= mediaLimitBytes &&
   typeof value.hash === "string" && /^[a-f0-9]{64}$/.test(value.hash) &&
+  (!value.sheetLayout || ((value.sheetLayout.aspect === undefined || Number.isFinite(value.sheetLayout.aspect) && value.sheetLayout.aspect>0) &&
+    [value.sheetLayout.dx,value.sheetLayout.dy].every(n=>n===undefined||Number.isFinite(n)) &&
+    (value.sheetLayout.layer===undefined || ["front","back"].includes(value.sheetLayout.layer)))) &&
   (value.displayWidth === undefined || validMediaWidth(value.displayWidth)) &&
   (value.placement === undefined || (value.placement && assetId(value.placement.after) &&
     Number.isSafeInteger(value.placement.order) && value.placement.order >= 0 &&

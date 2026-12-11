@@ -34,7 +34,7 @@ export function NotebookMediaLayer({ editor, files, cue, paper, selected, onTime
     if (!root || !float) return;
     const free = widgets.filter(widget => widget.media.placement?.free);
     const inline = widgets.filter(widget => !widget.media.placement?.free);
-    for (const { host } of inline) { host.className = "notebook-media-widget"; host.removeAttribute("style"); }
+    for (const { host } of inline) { host.className = "notebook-media-widget"; host.removeAttribute("style");delete host.dataset.layer; }
     updateMediaWidgets(editor, inline);
     let frame = 0;
     const schedule = () => { if (!frame) frame=requestAnimationFrame(sizeFreeMedia); };
@@ -47,11 +47,12 @@ export function NotebookMediaLayer({ editor, files, cue, paper, selected, onTime
         host.style.left = `${placement.x * 100}%`;
         host.style.top = `${placement.y * width}px`;
         host.style.width = `${placement.width * 100}%`;
+        host.dataset.layer=media.sheetLayout?.layer||"";
         bottom = Math.max(bottom, placement.y * width + host.offsetHeight + 18);
       }
       root!.style.minHeight = bottom ? Math.ceil(bottom)+"px" : "";
       if (!editor.isDestroyed && (free.length || editor.view.dom.querySelector(".notebook-media-clear")))
-        fitTextAroundMedia(editor, free.map(({host}) => host.getBoundingClientRect()));
+        fitTextAroundMedia(editor, free.filter(w=>!w.media.sheetLayout?.layer).map(({host}) => host.getBoundingClientRect()));
     }
     for (const { host } of free) {
       host.className = "notebook-media-widget is-free";

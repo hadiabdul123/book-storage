@@ -382,7 +382,7 @@ test("two devices transfer original bytes, notes, bookmarks and offline access",
         }, id)).toEqual({ deleted: true, conflicts: 0 });
       }
     }
-    await first.goto(new URL("/#/notebooks", baseURL!).href);
+    await first.goto(new URL("/#/notebooks?view=notes", baseURL!).href);
     await first.getByRole("button", { name: "New notebook", exact: true }).click();
     await first.getByLabel("Notebook name").fill("Shared seminar");
     await first.getByRole("button", { name: "Create notebook" }).click();

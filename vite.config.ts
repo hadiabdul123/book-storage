@@ -1,8 +1,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+import { cp, stat } from "node:fs/promises";
+
 
 export default defineConfig({
+  publicDir: ".local/affine-public",
   base: process.env.VITE_BASE_PATH || "/",
   // Scan the app, excluding HTML in local backups and browser-test artifacts.
   optimizeDeps: { entries: ["index.html"] },
@@ -17,6 +20,18 @@ export default defineConfig({
     },
   },
   plugins: [
+    { name: "leafmark-notebook-public", async configResolved() {
+      await cp("public", ".local/affine-public", {
+        recursive: true,
+        filter: async (source, target) => {
+          if (source.endsWith("affine-trial")) return false;
+          const from = await stat(source);
+          if (from.isDirectory()) return true;
+          const to = await stat(target).catch(() => null);
+          return !to || from.size !== to.size || from.mtimeMs > to.mtimeMs;
+        },
+      });
+    } },
     react(),
     VitePWA({
       registerType: "prompt",
@@ -56,10 +71,15 @@ export default defineConfig({
           "ocr/*.txt",
         ],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-        globIgnores: ["**/ort-wasm-*"],
+        globIgnores: ["**/ort-wasm-*", "affine-trial/**"],
         navigateFallback: "index.html",
+        navigateFallbackDenylist: [/\/affine-trial\//],
         cleanupOutdatedCaches: true,
         runtimeCaching: [{
+          urlPattern: ({ url, sameOrigin }: { url: URL; sameOrigin: boolean }) => sameOrigin && url.pathname.includes("/affine-trial/"),
+          handler: "CacheFirst" as const,
+          options: { cacheName: "leafmark-affine-v0274-7", cacheableResponse: { statuses: [200] } },
+        }, {
           // Keep the optional narration runtime out of the core offline install.
           urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/npm\/@huggingface\/transformers@3\.8\.1\/dist\/ort-wasm-/,
           handler: "CacheFirst",
