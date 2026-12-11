@@ -45,16 +45,22 @@ test("passage research uses only the selected words from the reader rail and an 
   await expect.poll(evidence).toEqual(["universe"]);
 
   if (info.project.name === "desktop") {
-    await selectWords("is expanding");
-    await expect(page.locator(".passage-popup")).toBeVisible();
-    const paper = await line.boundingBox();
-    const target = await panel.locator(".research-conversation").boundingBox();
-    const start = await line.evaluate(() => {
-      const rect = document.getSelection()!.getRangeAt(0).getBoundingClientRect();
-      return { x: rect.left + 2, y: rect.top + rect.height / 2 };
+    // The PDF text layer can replace its spans as the research panel settles.
+    // Drag from the rendered glyphs of the range that the reader actually uses.
+    const selectedRect = () => line.evaluate(() => {
+      const selection = document.getSelection();
+      if (!selection?.rangeCount || selection.toString() !== "is expanding") return null;
+      const rect = Array.from(selection.getRangeAt(0).getClientRects()).find(r => r.width > 0 && r.height > 0);
+      return rect ? {x:rect.left+2,y:rect.top+rect.height/2} : null;
     });
-    expect(paper).toBeTruthy();
-    await page.mouse.move(start.x, start.y); await page.mouse.down();
+    await expect(async () => {
+      await selectWords("is expanding");
+      await expect(page.locator(".passage-popup")).toBeVisible();
+      expect(await selectedRect()).toBeTruthy();
+    }).toPass({timeout:10000});
+    const target = await panel.locator(".research-conversation").boundingBox();
+    const start = await selectedRect();
+    await page.mouse.move(start!.x, start!.y); await page.mouse.down();
     await page.mouse.move(target!.x + 12, target!.y + target!.height / 2, { steps: 12 });
     await page.mouse.up();
   } else {
