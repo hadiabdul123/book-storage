@@ -6,7 +6,7 @@ type MediaBlock = HTMLElement & {model:Block & {
   yBlock:{get(key:string):unknown; set(key:string,value:string):void; observe(cb:()=>void):void; unobserve(cb:()=>void):void};
 }};
 type Gesture = {id:number; action:string; left:number; top:number; startX:number; startY:number;
-  width:number; ratio:number; original:Layout; draft:Layout};
+  width:number; ratio:number; moved:boolean; original:Layout; draft:Layout};
 const layoutKey="leafmark:document-media";
 const mediaSelector="affine-image, affine-attachment";
 const clamp=(n:number, max:number)=>Math.max(0,Math.min(n,max));
@@ -234,12 +234,15 @@ export function bindDocumentMedia(doc:Document, iframe:HTMLIFrameElement, curren
   };
   function down(event:PointerEvent) {
     const el=event.target as Element;
-    if(!el.closest || event.button!==0) return;
+    if(!el.closest || event.button!==0 || !event.isPrimary || gesture) return;
     let control=el.closest<HTMLElement>("[data-corner],[data-move]");
     if(!frame.contains(el)) {
       const block=el.closest<MediaBlock>(mediaSelector);
       select(block && editor?.contains(block) && picture(block) ? block : null);
-      if(!selected?.hasAttribute("data-floating") || !el.matches("img.drag-target")) return;
+      // The video picture overlay targets its container. The playback strip
+      // targets the video itself and keeps receiving native player input.
+      if(!selected?.hasAttribute("data-floating") ||
+        !(el.closest(".resizable-img") || el.matches(".affine-attachment-embed-container:has(> video)"))) return;
       control=el as HTMLElement;
     }
     if(!control || !selected || !editor || editor.store.readonly) return;
@@ -249,10 +252,10 @@ export function bindDocumentMedia(doc:Document, iframe:HTMLIFrameElement, curren
     const ratio="videoWidth" in player && player.videoWidth ? player.videoHeight/player.videoWidth :
       "naturalWidth" in player && player.naturalWidth ? player.naturalHeight/player.naturalWidth : rect.height/rect.width;
     gesture={id:event.pointerId,action:control.dataset.corner || "move",left:rect.left,top:rect.top,
-      startX:event.clientX,startY:event.clientY,width:rect.width,ratio,original,draft:original};
+      startX:event.clientX,startY:event.clientY,width:rect.width,ratio,moved:false,original,draft:original};
     closeMenu();
-    control.setPointerCapture(event.pointerId);
-    event.preventDefault();event.stopPropagation();
+    frame.setPointerCapture(event.pointerId);
+    event.preventDefault();event.stopImmediatePropagation();
   }
   function selectVideo(event: MouseEvent) {
     const target = event.target as Element;
@@ -262,6 +265,10 @@ export function bindDocumentMedia(doc:Document, iframe:HTMLIFrameElement, curren
   function drag(event:PointerEvent) {
     if(!selected || !gesture || event.pointerId!==gesture.id) return;
     const g=gesture,dx=event.clientX-g.startX,dy=event.clientY-g.startY;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if(!g.moved && Math.hypot(dx,dy)<4) return;
+    g.moved=true;
     const moving=g.action==="move", west=g.action.endsWith("w"), north=g.action.startsWith("n");
     const dw=(dx*(west?-1:1)+dy*(north?-1:1)*g.ratio)/(1+g.ratio*g.ratio);
     const width=moving ? g.width : Math.max(32,Math.min(selected.parentElement!.clientWidth,g.width+dw));
@@ -269,15 +276,32 @@ export function bindDocumentMedia(doc:Document, iframe:HTMLIFrameElement, curren
     g.draft=g.original.floating ? atPoint(selected,left,top,width) : {width};
     schedule();
   }
+  function cancelGesture() {
+    if(!gesture) return;
+    const id=gesture.id;
+    gesture=null;
+    if(frame.hasPointerCapture(id)) frame.releasePointerCapture(id);
+    schedule();
+  }
   function finish(event:PointerEvent) {
-    if(!gesture || gesture.id!==event.pointerId) return;
     const g=gesture;
-    if(event.type==="pointerup" && selected && (event.clientX!==g.startX || event.clientY!==g.startY)) {
-      drag(event);save(selected,g.draft);
+    if(!g || g.id!==event.pointerId) return;
+    event.stopImmediatePropagation();
+    if(event.type==="pointerup" && selected) {
+      drag(event);
+      if(g.moved && (event.clientX!==g.startX || event.clientY!==g.startY)) save(selected,g.draft);
     }
-    gesture=null;schedule();
+    cancelGesture();
+  }
+  function preventBlockDrag(event:DragEvent) {
+    if(!gesture) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   }
   function menuKey(e:KeyboardEvent) {
+    if(e.key==="Escape" && gesture) {
+      e.preventDefault();e.stopImmediatePropagation();cancelGesture();return;
+    }
     if(e.key==="Escape" && !menu.hidden){closeMenu();options.focus();e.stopPropagation();}
   }
   const observer=new MutationObserver(records=>{
@@ -286,24 +310,31 @@ export function bindDocumentMedia(doc:Document, iframe:HTMLIFrameElement, curren
   observer.observe(doc.body,{subtree:true,childList:true,characterData:true});
   const resize=new ResizeObserver(schedule);resize.observe(doc.documentElement);
   doc.addEventListener("click",selectVideo,true);
-  doc.addEventListener("pointerdown",down,true);
-  doc.addEventListener("pointermove",drag,true);
-  doc.addEventListener("pointerup",finish,true);
-  doc.addEventListener("pointercancel",finish,true);
+  win.addEventListener("pointerdown",down,true);
+  win.addEventListener("pointermove",drag,true);
+  win.addEventListener("pointerup",finish,true);
+  win.addEventListener("pointercancel",finish,true);
   doc.addEventListener("scroll",schedule,true);
   doc.addEventListener("loadedmetadata",schedule,true);
   doc.addEventListener("fullscreenchange",schedule);
-  frame.addEventListener("keydown",menuKey);
+  win.addEventListener("dragstart",preventBlockDrag,true);
+  win.addEventListener("lostpointercapture",finish,true);
+  win.addEventListener("blur",cancelGesture);
+  win.addEventListener("keydown",menuKey,true);
   schedule();
   return ()=>{
     for(const map of observedBlocks.values()) map.unobserve(schedule);
     observer.disconnect();resize.disconnect();subscription?.unsubscribe();win.cancelAnimationFrame(rendering);
     doc.removeEventListener("click",selectVideo,true);
-    doc.removeEventListener("pointerdown",down,true);doc.removeEventListener("pointermove",drag,true);
-    doc.removeEventListener("pointerup",finish,true);doc.removeEventListener("pointercancel",finish,true);
+    win.removeEventListener("pointerdown",down,true);win.removeEventListener("pointermove",drag,true);
+    win.removeEventListener("pointerup",finish,true);win.removeEventListener("pointercancel",finish,true);
     doc.removeEventListener("scroll",schedule,true);doc.removeEventListener("loadedmetadata",schedule,true);
     if(editor) clearWrapping(editor);
     doc.removeEventListener("fullscreenchange",schedule);
+    win.removeEventListener("dragstart",preventBlockDrag,true);
+    win.removeEventListener("lostpointercapture",finish,true);
+    win.removeEventListener("blur",cancelGesture);
+    win.removeEventListener("keydown",menuKey,true);
     frame.remove();removeHistory();
   };
 }

@@ -44,7 +44,13 @@ v-line.lm-text-line [data-v-text=true], v-line.lm-text-line [data-lm-atom] { pos
 .lm-media-frame [data-edge=left], .lm-media-frame [data-edge=right] { top: 8px; bottom: 8px; width: 8px; }
 .lm-media-frame [data-edge=left] { left: -6px; }
 .lm-media-frame [data-edge=right] { right: -6px; }
-affine-page-root .lm-doc-media[data-floating] img.drag-target { cursor: grab; touch-action: none; }
+affine-page-root [data-floating] .affine-attachment-embed-container:has(> video) { touch-action: none; }
+affine-page-root [data-floating] .resizable-img,
+affine-page-root [data-floating] .affine-attachment-embed-container:has(> video)::after {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
 body:has(.lm-media-frame:not([hidden])) affine-page-root .affine-page-selected-embed-rects-container { visibility: hidden; }
 [role=radiogroup]:has([data-testid="switch-page-mode-button"]) + [data-testid="title-edit-button"] { min-width: 0; overflow: hidden; }
 [data-testid="title-edit-button"][data-editing="false"] > div,

@@ -1,16 +1,20 @@
 import { test, expect, type Page } from "@playwright/test";
 import { recordWebm } from "./recording";
 
-async function drag(page:Page,touch:boolean,x:number,y:number,dx:number,dy:number) {
+async function drag(page:Page,touch:boolean,x:number,y:number,dx:number,dy:number, whileHeld?:()=>Promise<void>, cancel=false) {
   if(touch) {
     const session=await page.context().newCDPSession(page);
     await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
     await session.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:x+dx,y:y+dy}]});
-    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    await whileHeld?.();
+    await session.send("Input.dispatchTouchEvent",{type:cancel?"touchCancel":"touchEnd",touchPoints:[]});
     await session.detach();
   } else {
     await page.mouse.move(x,y);await page.mouse.down();
-    await page.mouse.move(x+dx,y+dy,{steps:8});await page.mouse.up();
+    await page.mouse.move(x+dx,y+dy,{steps:8});
+    await whileHeld?.();
+    if(cancel) await page.keyboard.press("Escape");
+    await page.mouse.up();
   }
 }
 
@@ -87,9 +91,32 @@ for(const kind of ["video","image"]){
     await expect.poll(async()=>Math.round((await player.boundingBox())!.width)).toBe(Math.round(before.width));
     await page.keyboard.press("Control+y");
     await expect.poll(async()=>Math.round((await player.boundingBox())!.width)).toBe(Math.round(after));
-    const mover=(await f.getByRole("button",{name:"Move media",exact:true}).boundingBox())!;
-    await drag(page,!!hasTouch,mover.x+mover.width/2,mover.y+mover.height/2,24,26);
-    await expect.poll(async()=>(await player.boundingBox())!.y).toBeGreaterThan(before.y+10);
+    await lead.click();
+    await expect(options).toBeHidden();
+    if(kind==="video") await player.evaluate(async (v:HTMLVideoElement)=>{v.loop=true;await v.play();});
+    const layout=()=>player.evaluate(el=>(el.closest("[data-floating]") as any).model.yBlock.get("leafmark:document-media"));
+    const original=await layout();
+    const box=(await player.boundingBox())!;
+    const startX=box.x+box.width/2,startY=box.y+box.height/4;
+    const indicators=f.locator("affine-drop-indicator .affine-drop-indicator:visible");
+    const checkMoving=async()=>{
+      await expect.poll(async()=>(await player.boundingBox())!.x).toBeGreaterThan(box.x+10);
+      await expect(indicators).toHaveCount(0);
+      await expect(corner).toBeVisible();
+    };
+    await drag(page,!!hasTouch,startX,startY,24,26,checkMoving,true);
+    await expect.poll(async()=>Math.round((await player.boundingBox())!.x)).toBe(Math.round(box.x));
+    expect(await layout()).toBe(original);
+    await lead.click();
+    await drag(page,!!hasTouch,startX,startY,24,26,checkMoving);
+    await expect(indicators).toHaveCount(0);
+    await expect.poll(layout).not.toBe(original);
+    const moved=await layout();
+    await options.focus(); await page.keyboard.press("Control+z");
+    await expect.poll(layout).toBe(original);
+    await page.keyboard.press("Control+y");
+    await expect.poll(layout).toBe(moved);
+    if(kind==="video") expect(await player.evaluate((v:HTMLVideoElement)=>v.paused)).toBe(false);
     await para.locator("[data-v-text]").first().click();
     await page.keyboard.press("Home");await page.keyboard.type("Edited ");
     await page.keyboard.press("Control+a");
@@ -109,6 +136,7 @@ for(const kind of ["video","image"]){
     if(process.env.AFFINE_OFFLINE_PREVIEW) await context.setOffline(true);
     await page.reload();await expect(doc.locator("[data-floating]")).toHaveCount(1);
     await expect.poll(modelText).toContain("Edited ");
+    await expect.poll(layout).toBe(moved);
     await selectMedia();await options.click();await f.getByRole("menuitemradio",{name:"Normal",exact:true}).click();
     await expect(doc.locator("[data-floating]")).toHaveCount(0);
     await expect(doc.locator(".lm-text-line")).toHaveCount(0);
@@ -121,3 +149,23 @@ for(const kind of ["video","image"]){
     await expect.poll(modelText).toContain("Edited ");
   });
 }
+
+test("a document paragraph keeps its reorder line and drops in reading order",async({page})=>{
+  await page.goto("/#/notebooks");
+  const frame=page.frameLocator("iframe"), paragraphs=frame.locator("affine-page-root affine-paragraph");
+  await paragraphs.first().click();
+  await page.keyboard.type("First paragraph");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Second paragraph");
+  await paragraphs.last().hover({position:{x:4,y:7}});
+  const grip=frame.locator(".affine-drag-handle-grabber").first();
+  await expect(grip).toBeVisible();
+  const from=(await grip.boundingBox())!, to=(await paragraphs.first().boundingBox())!;
+  await page.mouse.move(from.x+from.width/2,from.y+from.height/2);
+  await page.mouse.down();
+  await page.mouse.move(to.x+35,to.y+1,{steps:20});
+  await expect(frame.locator("affine-drop-indicator .affine-drop-indicator:visible")).toHaveCount(1);
+  await page.mouse.up();
+  await expect(paragraphs.first()).toContainText("Second paragraph");
+  await expect(frame.locator("affine-drop-indicator .affine-drop-indicator:visible")).toHaveCount(0);
+});
