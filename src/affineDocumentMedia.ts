@@ -254,6 +254,11 @@ export function bindDocumentMedia(doc:Document, iframe:HTMLIFrameElement, curren
     control.setPointerCapture(event.pointerId);
     event.preventDefault();event.stopPropagation();
   }
+  function selectVideo(event: MouseEvent) {
+    const target = event.target as Element;
+    const block = target.closest?.<MediaBlock>("affine-attachment");
+    if (block && editor?.contains(block) && block.querySelector("video")) select(block);
+  }
   function drag(event:PointerEvent) {
     if(!selected || !gesture || event.pointerId!==gesture.id) return;
     const g=gesture,dx=event.clientX-g.startX,dy=event.clientY-g.startY;
@@ -280,6 +285,7 @@ export function bindDocumentMedia(doc:Document, iframe:HTMLIFrameElement, curren
   });
   observer.observe(doc.body,{subtree:true,childList:true,characterData:true});
   const resize=new ResizeObserver(schedule);resize.observe(doc.documentElement);
+  doc.addEventListener("click",selectVideo,true);
   doc.addEventListener("pointerdown",down,true);
   doc.addEventListener("pointermove",drag,true);
   doc.addEventListener("pointerup",finish,true);
@@ -292,6 +298,7 @@ export function bindDocumentMedia(doc:Document, iframe:HTMLIFrameElement, curren
   return ()=>{
     for(const map of observedBlocks.values()) map.unobserve(schedule);
     observer.disconnect();resize.disconnect();subscription?.unsubscribe();win.cancelAnimationFrame(rendering);
+    doc.removeEventListener("click",selectVideo,true);
     doc.removeEventListener("pointerdown",down,true);doc.removeEventListener("pointermove",drag,true);
     doc.removeEventListener("pointerup",finish,true);doc.removeEventListener("pointercancel",finish,true);
     doc.removeEventListener("scroll",schedule,true);doc.removeEventListener("loadedmetadata",schedule,true);

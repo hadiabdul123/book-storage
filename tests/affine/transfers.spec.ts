@@ -83,7 +83,11 @@ test("arrow thumbnails and full templates land at the canvas drop point",async({
   await f.getByTestId("switch-edgeless-mode-button").click();
   await expect(root).toBeVisible();
   await page.getByRole("button",{name:"Close sidebar"}).click();
-  const toolbar=f.locator("edgeless-template-button edgeless-toolbar-button");
+  // Closing the sidebar changes the iframe width. The native toolbar pages
+  // its tools after its ResizeObserver delivers the new container width.
+  await expect.poll(()=>f.locator("edgeless-toolbar-widget").evaluate((el:any)=>
+    Math.abs(el.containerWidth-el.getBoundingClientRect().width))).toBeLessThan(2);
+  const toolbar=f.locator("edgeless-template-button .template-cards");
   const panel=f.locator("edgeless-templates-panel");
   const nextTool=f.locator(".senior-nav-button-wrapper.next .senior-nav-button");
   while(!await toolbar.isVisible() && await nextTool.isVisible() && await nextTool.isEnabled()) {
@@ -93,7 +97,7 @@ test("arrow thumbnails and full templates land at the canvas drop point",async({
   const surfaceCount=()=>root.evaluate((r:any)=>r.gfx.surface.elementModels.length as number);
   for(const kind of ["arrow","template"]) {
     if(kind==="template")await root.evaluate((r:any)=>r.gfx.viewport.setViewport(.8,[235,-125]));
-    if(!await panel.isVisible())await toolbar.click();
+    if(!await panel.isVisible()) { if (hasTouch) await toolbar.tap(); else await toolbar.click(); }
     if(kind==="arrow")await panel.getByText("Arrows",{exact:true}).click();
     else await panel.locator(".search-input").fill("Flowchart");
     const item=kind==="arrow"?panel.locator(".template-item").first():panel.locator(".template-item").filter({hasText:"Flowchart"}).first();

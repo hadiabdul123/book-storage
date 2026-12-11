@@ -55,7 +55,13 @@ for(const kind of ["video","image"]){
       }),"base64")};
     await page.getByLabel("Insert image or video").setInputFiles(data);
     const player=doc.locator(kind==="video"?"video":"img.drag-target");
-    await player.click({position:{x:15,y:9}});
+    const surface=kind==="video" ? doc.locator(".affine-attachment-embed-container:has(video)") : player;
+    const selectMedia=async () => {
+      const position={x:15,y:9};
+      if(hasTouch) await surface.tap({position});
+      else await surface.click({position});
+    };
+    await selectMedia();
     const options=f.getByRole("button",{name:"Media layout options"});
     await options.click();await f.getByRole("menuitemradio",{name:"Move freely with square text wrapping"}).click();
     await expect(doc.locator("[data-floating]")).toHaveCount(1);
@@ -71,7 +77,7 @@ for(const kind of ["video","image"]){
     await lead.click();await page.keyboard.press("End");
     await page.keyboard.insertText(" Field observations from the marsh.".repeat(12));
     await expect.poll(relativeTop).toBeGreaterThan(firstTop+10);
-    await player.click({position:{x:12,y:9}});
+    await selectMedia();
     const corner=f.getByRole("button",{name:"Resize bottom right"}), handle=(await corner.boundingBox())!;
     const before=(await player.boundingBox())!;
     await drag(page,!!hasTouch,handle.x+handle.width/2,handle.y+handle.height/2,-55,-35);
@@ -103,7 +109,7 @@ for(const kind of ["video","image"]){
     if(process.env.AFFINE_OFFLINE_PREVIEW) await context.setOffline(true);
     await page.reload();await expect(doc.locator("[data-floating]")).toHaveCount(1);
     await expect.poll(modelText).toContain("Edited ");
-    await player.click({position:{x:10,y:9}});await options.click();await f.getByRole("menuitemradio",{name:"Normal",exact:true}).click();
+    await selectMedia();await options.click();await f.getByRole("menuitemradio",{name:"Normal",exact:true}).click();
     await expect(doc.locator("[data-floating]")).toHaveCount(0);
     await expect(doc.locator(".lm-text-line")).toHaveCount(0);
     // The media remains selected after choosing Normal.

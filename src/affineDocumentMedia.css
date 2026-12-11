@@ -52,9 +52,11 @@ body:has(.lm-media-frame:not([hidden])) affine-page-root .affine-page-selected-e
 
 /* Drag the canvas object by its picture. Leave the native playback strip
    directly reachable, including the player's explicit fullscreen control. */
+affine-page-root .affine-attachment-embed-container:has(> video)::after,
 affine-edgeless-attachment .affine-attachment-embed-container:has(> video)::after {
   content: "";
   position: absolute;
   inset: 0 0 min(64px, 42%);
   cursor: move;
 }
+affine-page-root .affine-attachment-embed-container:has(> video)::after { cursor: default; }
