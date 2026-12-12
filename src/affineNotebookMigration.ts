@@ -261,18 +261,20 @@ async function writePage(workspace: MigrationWorkspace, page: NotebookNote, page
 
     const existingContent = ["affine:paragraph", "affine:list", "affine:image", "affine:attachment", "affine:edgeless-attachment", "affine:edgeless-image"]
       .flatMap(flavour => store.getBlocksByFlavour(flavour));
+    const createdIds: string[] = [];
     store.transact(() => {
       for (const block of existingContent) {
         const current = store.getModelById(block.id);
         if (current) store.deleteBlock(current);
       }
-      operations.forEach((operation, index) => {
-        const id = store.addBlock(operation.flavour, operation.props, note.id, index);
-        const text = store.getModelById(id)?.props.text;
-        if (operation.runs?.length && !text) throw new Error("AFFiNE did not create a text block while importing a notebook page.");
-        let offset = 0;
-        for (const run of operation.runs || []) { text!.insert(run.text, offset, Object.keys(run.attributes).length ? run.attributes : undefined); offset += run.text.length; }
-      });
+      operations.forEach((operation, index) => createdIds.push(store.addBlock(operation.flavour, operation.props, note.id, index)));
+    });
+    createdIds.forEach((id, index) => {
+      const text = store.getModelById(id)?.props.text;
+      const runs = operations[index].runs || [];
+      if (runs.length && !text) throw new Error("AFFiNE did not create a text block while importing a notebook page.");
+      let offset = 0;
+      for (const run of runs) { text!.insert(run.text, offset, Object.keys(run.attributes).length ? run.attributes : undefined); offset += run.text.length; }
     });
     doc.changeDocTitle(page.title);
 
