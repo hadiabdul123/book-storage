@@ -1,5 +1,5 @@
 import { useState, type DragEvent } from "react";
-import { ChevronDown, ChevronRight, FilePlus, FolderPlus, Pencil } from "lucide-react";
+import { ChevronDown, ChevronRight, FilePlus, FolderPlus, Pencil, Trash2 } from "lucide-react";
 
 export type FolderRow = {id: string; type: string; data: string; parentId: string | null; index: string};
 export type FolderTable = {
@@ -13,9 +13,9 @@ export type FolderTable = {
 type Page = {id:string; title:string};
 const dragType = "application/x-leafmark-notebook-item";
 
-export function NotebookTree({table, rows, pages, active, open, create, rename}:{
+export function NotebookTree({table, rows, pages, active, open, create, rename, trash}:{
   table:FolderTable; rows:FolderRow[]; pages:Page[]; active:string; open(id:string):void;
-  create():string; rename(id:string,title:string):void;
+  create():string; rename(id:string,title:string):void; trash(id:string):Promise<void>;
 }) {
   const [collapsed,setCollapsed] = useState(new Set<string>());
   const unfiled = pages.filter(p=>!rows.some(r=>r.type==="doc" && r.data===p.id));
@@ -61,6 +61,18 @@ export function NotebookTree({table, rows, pages, active, open, create, rename}:
     if(parentId)expand(parentId);
   }
   function allow(e:DragEvent){if(e.dataTransfer.types.includes(dragType))e.preventDefault();}
+  async function removeFolder(folder:FolderRow) {
+    if (!window.confirm(`Delete “${folder.data}” and its entire folder tree? Pages that have no other folder will move to Trash.`)) return;
+    const subtree=new Set<string>([folder.id]);
+    let changed=true;
+    while(changed){changed=false;for(const row of rows)if(row.type==="folder" && row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)){subtree.add(row.id);changed=true;}}
+    const links=rows.filter(row=>row.type==="doc" && row.parentId && subtree.has(row.parentId));
+    const removedLinks=new Set(links.map(row=>row.id));
+    const pagesToTrash=[...new Set(links.map(row=>row.data))].filter(id=>!rows.some(row=>row.type==="doc" && row.data===id && !removedLinks.has(row.id)));
+    for(const id of pagesToTrash) await trash(id);
+    for(const row of links) table.delete(row.id);
+    for(const row of rows.filter(row=>row.type==="folder" && subtree.has(row.id)).sort((a,b)=>b.id.localeCompare(a.id))) table.delete(row.id);
+  }
   function pageRow(page:Page, link?:string) {
     return <li key={link||page.id}><div className="tree-row" draggable onDragStart={e=>drag(e,page.id,link)} data-active={active===page.id}>
       <button aria-current={active===page.id?"page":undefined} onClick={()=>open(page.id)}>{page.title}</button>
@@ -78,6 +90,7 @@ export function NotebookTree({table, rows, pages, active, open, create, rename}:
           <button aria-label={"New page in "+row.data} onClick={()=>newPage(row.id)}><FilePlus size={14}/></button>
           <button aria-label={"New folder in "+row.data} onClick={()=>newFolder(row.id)}><FolderPlus size={14}/></button>
           <button aria-label={"Rename "+row.data} onClick={()=>{const name=window.prompt("Folder name",row.data)?.trim();if(name)table.update(row.id,{data:name});}}><Pencil size={14}/></button>
+          <button aria-label={"Delete folder "+row.data} onClick={()=>void removeFolder(row).catch(error=>window.alert(error instanceof Error?error.message:String(error)))}><Trash2 size={14}/></button>
         </div>
         {!collapsed.has(row.id) && branch(row.id,new Set([...ancestors,row.id]))}
       </li>;

@@ -2,14 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
 import { ArrowLeft, PanelsTopLeft, Plus, X } from "lucide-react";
-import { db, get, list } from "./db";
+import { db, get } from "./db";
 import { trialSync, type AffineStorage } from "./affineTrialSync";
 import { cloud } from "./sync";
-import { orderedNotebooks, orderedPages, orderedSections } from "./reordering";
-import { defaultSectionId, noteSection } from "./notebookSections";
-import { plainText } from "./richText";
-import type { NotebookNote } from "./researchTypes";
-import { notebookMediaList } from "./notebookMediaStore";
+import { migrateLegacyNotebooks, type MigrationWorkspace } from "./affineNotebookMigration";
 import { type RichNode } from "./model";
 import { activeEditor, bindTransfers, insertMedia, mediaDestination, prepareCanvasVideos } from "./affineCanvasMedia";
 import {NotebookTree,type FolderRow,type FolderTable} from "./AffineNotebookTree";
@@ -29,13 +25,13 @@ type TrialDoc = {
     addBlock(flavour: string, props: Record<string, unknown>, parent: string): string;
   };
 };
-type PageRecord = { id: string; title$: { value:string }; trash$: {value:boolean}; properties$: {value:{journal?:string; isTemplate?:boolean}} };
+type PageRecord = { id: string; title$: { value:string }; trash$: {value:boolean}; properties$: {value:{journal?:string; isTemplate?:boolean}}; moveToTrash():Promise<unknown> };
 type Workspace = {
   id: string;
   flavour: string;
   setName(name: string): void;
   docCollection: { meta: { initialize(): void } };
-  rootYDoc: { once(event: "update", cb: (bin: Uint8Array) => void): void; getMap(key: string): Map<string, boolean> };
+  rootYDoc: { once(event: "update", cb: (bin: Uint8Array) => void): void; getMap(key: string): Map<string, unknown> };
   engine: AffineStorage;
   docs: {
     docPropertiesStore:{dbService:{db:{folders:FolderTable}}};
@@ -88,50 +84,6 @@ async function boot(frame: Frame, workspaceId: string) {
 
 const isCopy = (id: string) => /^trial-[0-9a-f]{32}$/.test(id);
 
-async function savedNotebooks() {
-  const [books, sections, pages, media, overlays, ink] = await Promise.all([
-    list("notebook"), list("notebook-section"), list("notebook-note"),
-    notebookMediaList(), list("notebook-overlay"), list("ink-stroke"),
-  ]);
-  const paper = new Set([...media, ...overlays].map(item => item.noteId));
-  for (const stroke of ink) if (stroke.target.type === "notebook") paper.add(stroke.target.noteId);
-  for (const page of pages) {
-    if (page.document.content?.some(node => node.type !== "paragraph" ||
-      Object.entries(node.attrs ?? {}).some(([key, value]) => key !== "inkAnchor" && value != null) ||
-      node.content?.some(child => child.type !== "text" || child.marks?.length))) paper.add(page.id);
-  }
-  return { books: books.sort(orderedNotebooks), sections: sections.sort(orderedSections), pages: pages.sort(orderedPages), paper };
-}
-
-// Keep the Leafmark record intact. The existing native document is authoritative
-// after the first import, including when the user clears all of its paragraphs.
-async function openSavedText(workspace: Workspace, page: NotebookNote) {
-  const imports = workspace.rootYDoc.getMap("leafmark-import");
-  if (imports.get(page.id)) return;
-  if (!workspace.docs.list.doc$(page.id).value) workspace.docs.createDoc({id:page.id,title:page.title});
-  const {doc,release} = workspace.docs.open(page.id);
-  try {
-    await doc.waitForSyncReady();
-    if (imports.get(page.id)) return;
-    const store = doc.blockSuiteDoc;
-    const first = store.getBlocksByFlavour("affine:paragraph")[0]?.model.props.text;
-    const note = store.getBlocksByFlavour("affine:note")[0];
-    if (!first || !note) throw new Error("The page is still loading. Open it again in a moment.");
-    doc.changeDocTitle(page.title);
-    if (!first.length) {
-      for (const [index, node] of (page.document.content ?? []).entries()) {
-        const text = plainText(node);
-        if (!index) { if (text) first.insert(text, 0); }
-        else {
-          const block = store.addBlock("affine:paragraph", {}, note.id);
-          if (text) store.getBlocksByFlavour("affine:paragraph").find(p => p.id === block)?.model.props.text?.insert(text, 0);
-        }
-      }
-    }
-    imports.set(page.id,true);
-  } finally {release();}
-}
-
 export function AffineTrial() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -139,12 +91,10 @@ export function AffineTrial() {
   const lastCopy = useLiveQuery(() => db.meta.get("affine-last-copy").then(value => value?.value ?? ""), []);
   const resume = params.has("resume");
   const id = requested ?? (resume ? lastCopy : "") ?? "";
-  const saved = useLiveQuery(savedNotebooks, []);
-  const importing = useRef(false);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false), [error, setError] = useState(""), [activePage, setActivePage] = useState("");
+  const [migrationStatus, setMigrationStatus] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [paperPage, setPaperPage] = useState("");
   const [pagesOpen, setPagesOpen] = useState(()=>window.innerWidth>=760);
   const [canInsert,setCanInsert] = useState(false);
   const [folders,setFolders] = useState<FolderRow[]>([]);
@@ -168,7 +118,6 @@ export function AffineTrial() {
     selected.current = page;
     if(window.innerWidth<760)setPagesOpen(false);
     setCanInsert(false); setActivePage(page);
-    setPaperPage(workspace.rootYDoc.getMap("leafmark-paper").get(page) ? page : "");
     const key="leafmark-view:"+workspace.id+":"+page;
     f.workbench.openDoc({docId:page,mode:f.localStorage.getItem(key)==="edgeless"?"edgeless":"page"});
     if (!workspace.docs.list.doc$(page).value?.properties$.value.journal && !page.startsWith("section-"))
@@ -256,7 +205,7 @@ export function AffineTrial() {
     };
     let timer: number | undefined;
     const failure = (e: unknown) => { if (!stopped) setError(e instanceof Error ? e.message : String(e)); };
-    setReady(false); setError(""); setActivePage("");
+    setReady(false); setError(""); setActivePage(""); setMigrationStatus("");
     const start = () => {
       if (started) return;
       started = true;
@@ -321,20 +270,12 @@ export function AffineTrial() {
           frame.document.removeEventListener("click", rememberSwitch, true);
         };
         const available = () => workspace.docs.list.docs$.value.filter(p => !p.trash$.value && !p.properties$.value.isTemplate);
-        const catalog = await savedNotebooks();
-        const managed = workspace.rootYDoc.getMap("leafmark-import");
-        const visibleSaved = new Set(catalog.pages.filter(p=>id ? p.notebookId===id : !isCopy(p.notebookId) && catalog.books.some(b=>b.id===p.notebookId)).map(p=>p.id));
-        const requestedPage = new URLSearchParams(location.hash.split("?")[1]).get("paper");
-        if (requestedPage && visibleSaved.has(requestedPage) && catalog.paper.has(requestedPage)) {
-          navigate("/notebooks?note=" + encodeURIComponent(requestedPage), { replace: true });
-          return;
-        }
-        const requestedText = catalog.pages.find(p=>p.id===requestedPage && visibleSaved.has(p.id));
-        if(requestedText) await openSavedText(workspace,requestedText);
+        if (!id) await migrateLegacyNotebooks(workspace as unknown as MigrationWorkspace, assetBase, syncNow, setMigrationStatus);
         const last = (await db.meta.get("affine-last-page:" + workspaceId))?.value;
         if (stopped) return;
         const records = available();
-        const regular = records.filter(p => !p.properties$.value.journal && !p.id.startsWith("section-") && !catalog.paper.has(p.id) && (!managed.get(p.id) || visibleSaved.has(p.id)));
+        const regular = records.filter(p => !p.properties$.value.journal && !p.id.startsWith("section-"));
+        const requestedPage = new URLSearchParams(location.hash.split("?")[1]).get("page") || "";
         const initial = regular.find(p=>p.id === requestedPage)?.id ?? regular.find(p=>p.id === last)?.id ?? regular[0]?.id;
         // A deterministic first page also handles simultaneous initial opens on two devices.
         const firstId = "first-" + workspaceId;
@@ -377,28 +318,6 @@ export function AffineTrial() {
   function leave(path: string) {
     void settle.current().then(() => navigate(path)).catch(e => setNotice(e.message));
   }
-  async function openSavedPage(page: NotebookNote, target: string) {
-    if (saved?.paper.has(page.id)) {
-      const params = new URLSearchParams({note:page.id, workspace:target || "main"});
-      leave("/notebooks?" + params);
-      return;
-    }
-    if (id !== target) {
-      const params = new URLSearchParams({paper:page.id});
-      if (target) params.set("copy",target);
-      leave("/notebooks?" + params);
-      return;
-    }
-    const workspace = frame()?.currentWorkspace;
-    if (!ready || !workspace || importing.current) return;
-    importing.current = true;
-    try {
-      await openSavedText(workspace,page);
-      if (frame()?.currentWorkspace === workspace) openPage(page.id);
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
-    } finally { importing.current = false; }
-  }
   return <main className="affine-trial">
     <nav aria-label="Notebook workspace">
       <a href="#/" onClick={e => {
@@ -424,44 +343,26 @@ export function AffineTrial() {
           void insertMedia(root,files,saved?.dest??mediaDestination(root)).catch(err=>setNotice(err.message));
         }}/>
       </>}
-      {paperPage && <a href={"#/notebooks?note=" + encodeURIComponent(paperPage)} onClick={e => {
-        e.preventDefault();
-        leave("/notebooks?note=" + encodeURIComponent(paperPage));
-      }}>Open saved Leafmark note</a>}
     </nav>
     <div className="notebook-layout-native">
     {pagesOpen && <aside id="trial-sidebar" className="sheet-pages" aria-label="Notebook sidebar">
       <header><strong>Notebook</strong><button aria-label="Close sidebar" onClick={()=>{setPagesOpen(false);pagesButton.current?.focus();}}><X size={16}/></button></header>
-      {saved?.books.map(book => {
-        const copy = isCopy(book.id);
-        const target = copy ? book.id : "";
-        const notes = saved.pages.filter(p=>p.notebookId===book.id);
-        const groups = saved.sections.filter(s=>s.notebookId===book.id);
-        const fallback = defaultSectionId(book.id);
-        if (!groups.some(s=>s.id===fallback)) groups.unshift({id:fallback,title:"Notes",notebookId:book.id,createdAt:book.createdAt,order:0});
-        return <details key={book.id} className="saved-notebook" open={true}><summary>{book.title}</summary>
-          {groups.map(group=><details key={group.id} open={true}><summary>{group.title}</summary>
-            {notes.filter(p=>noteSection(p)===group.id || (group.id===fallback && !groups.some(s=>s.id===noteSection(p)))).map(p=>
-              <button key={p.id} aria-current={p.id===activePage?"page":undefined} onClick={()=>void openSavedPage(p,target)} disabled={!ready && id===target && !saved.paper.has(p.id)}>{(id===target && pages.find(doc=>doc.id===p.id)?.title) || p.title}</button>)}
-          </details>)}
-          {copy && id!==target && <a href={"#/notebooks?copy="+encodeURIComponent(target)} onClick={e=>{e.preventDefault();leave("/notebooks?copy="+encodeURIComponent(target));}}>Open copy workspace</a>}
-        </details>;
-      })}
       {id && <a href="#/notebooks" onClick={e=>{e.preventDefault();leave("/notebooks");}}>All workspace pages</a>}
+      {migrationStatus && <small role="status">{migrationStatus}</small>}
       {ready && frame()?.currentWorkspace && <NotebookTree table={frame()!.currentWorkspace!.docs.docPropertiesStore.dbService.db.folders}
-        rows={folders} pages={pages.filter(p=>!p.id.startsWith("section-") && !frame()?.currentWorkspace?.rootYDoc.getMap("leafmark-import").get(p.id))} active={activePage} open={openPage}
+        rows={folders} pages={pages.filter(p=>!p.id.startsWith("section-"))} active={activePage} open={openPage}
         create={()=>frame()!.currentWorkspace!.docs.createDoc({}).id}
+        trash={async id=>{const page=frame()?.currentWorkspace?.docs.list.doc$(id).value as PageRecord|undefined;if(page && !page.trash$.value)await page.moveToTrash();}}
         rename={(id,name)=>void frame()!.currentWorkspace!.docs.changeDocTitle(id,name).catch(e=>setNotice(e.message))}/>}
       <button disabled={!activePage} aria-expanded={showLinks} onClick={()=>setShowLinks(!showLinks)}>Page links</button>
       {showLinks && <section aria-label="Page links" className="sheet-links">{!links ? <p role="status">Loading links…</p> : links.error ? <p role="alert">{links.error}</p> :
         (["incoming","outgoing"] as const).map(key=><div key={key}><strong>{key==="incoming"?"Links to this page":"Links from this page"}</strong>
           {links[key].length ? links[key].map(id=><button key={id} onClick={()=>openPage(id)}>{pages.find(p=>p.id===id)?.title||"Untitled page"}</button>) : <p>No linked pages.</p>}
         </div>)}</section>}
-      <a href="#/notebooks?view=notes" onClick={e=>{e.preventDefault();leave("/notebooks?view=notes");}}>Manage saved notebooks</a>
       {cloud && syncStatus && <small role="status">{syncStatus}</small>}
     </aside>}
     <div className="notebook-stage">
-    {workspaceId === null ? <div role="alert">This copy is unavailable. Choose another notebook in the sidebar.</div> : error ? <div role="alert">{error} <button onClick={() => setAttempt(n => n + 1)}>Retry</button></div> : !ready && <div role="status">Opening notebook…</div>}
+    {workspaceId === null ? <div role="alert">This copy is unavailable. Choose another notebook in the sidebar.</div> : error ? <div role="alert">{error} <button onClick={() => setAttempt(n => n + 1)}>Retry</button></div> : !ready && <div role="status">{migrationStatus || "Opening notebook…"}</div>}
     {notice && <div className="sheet-notice" role="status">{notice} <button aria-label="Dismiss" onClick={()=>setNotice("")}><X size={14}/></button></div>}
     <iframe allow="clipboard-read; clipboard-write" allowFullScreen style={{visibility:ready?"visible":"hidden"}} key={id + attempt} ref={frameRef} title="AFFiNE notebook workspace" />
     </div></div>
