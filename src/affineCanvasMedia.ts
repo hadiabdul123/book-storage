@@ -139,8 +139,8 @@ export function prepareCanvasVideos(doc: Document) {
   }
 }
 
-/** Let BlockSuite handle its own block clipboard and rich-text paste. File
- * transfers go through the same insertion code as the picker, exactly once. */
+/** Let BlockSuite handle block and mixed text/media clipboard payloads. Pure
+ * file transfers use the same insertion code as the picker, exactly once. */
 export function bindTransfers(doc:Document, report:(message:string)=>void) {
   let localDrag=false;
   const dragStart=()=>{localDrag=true;};
@@ -149,6 +149,51 @@ export function bindTransfers(doc:Document, report:(message:string)=>void) {
     return root.contains(target) || (root.matches("affine-page-root") &&
       !!target.closest('[data-testid="page-editor-blank"]'));
   }
+  function copyTransfer(frame:Window & typeof globalThis,data:DataTransfer) {
+    const copy=new frame.DataTransfer();
+    for(const type of Array.from(data.types))if(type!=="Files") {
+      const value=data.getData(type);
+      if(value)try{copy.setData(type,value);}catch{/* Ignore clipboard formats the browser will not clone. */}
+    }
+    for(const file of Array.from(data.files))copy.items.add(file);
+    return copy;
+  }
+  function clipboardEvent(frame:Window & typeof globalThis,data:DataTransfer) {
+    return new frame.ClipboardEvent("paste",{clipboardData:copyTransfer(frame,data),bubbles:true,cancelable:true,composed:true});
+  }
+  function pasteMixed(root:EditorRoot,event:Event,data:DataTransfer,drop:boolean,point:Point|undefined,target:Element,nativeText:Element|null) {
+    const frame=doc.defaultView as Window & typeof globalThis;
+    const paste=clipboardEvent(frame,data);
+    const onCanvas=root.matches("affine-edgeless-root");
+    event.preventDefault();event.stopImmediatePropagation();
+    if(nativeText) {
+      if(drop&&point) {
+        const range=doc.caretRangeFromPoint(point.x,point.y);
+        if(range){doc.getSelection()?.removeAllRanges();doc.getSelection()?.addRange(range);}
+        frame.requestAnimationFrame(()=>{if(activeEditor(doc)===root)target.dispatchEvent(paste);});
+      }
+      return;
+    }
+    if(!drop&&onCanvas) {
+      const v=root.gfx.viewport;
+      const [x,y]=point?v.toModelCoordFromClientCoord([point.x,point.y]):[v.center.x,v.center.y];
+      root.store.captureSync();
+      const id=root.store.addBlock("affine:note",{xywh:JSON.stringify([x,y,440,60])},root.store.root.id);
+      root.gfx.selection.set({elements:[],editing:false});
+      void root.std.clipboard.paste(paste,root.store,id).then(()=>{
+        if(activeEditor(doc)===root)root.gfx.selection.set({elements:[id],editing:false});
+      }).catch(e=>report(e.message)).finally(()=>{
+        const note=root.store.getModelById(id);
+        if(note&&!note.children.length)root.store.deleteBlock(note);
+        root.store.captureSync();
+      });
+      return;
+    }
+    const {parent,index}=mediaDestination(root,point);
+    root.store.captureSync();
+    void root.std.clipboard.paste(paste,root.store,parent,index)
+      .catch(e=>report(e.message)).finally(()=>root.store.captureSync());
+  }
   const onTransfer=(event:Event)=>{
     const drop=event.type==="drop";
     const data=drop ? (event as DragEvent).dataTransfer : (event as ClipboardEvent).clipboardData;
@@ -156,9 +201,22 @@ export function bindTransfers(doc:Document, report:(message:string)=>void) {
     const target=event.target as Element;
     if(!root || !data || !target.closest)return;
     if(!inWritingArea(root,target) && (drop || target!==doc.body))return;
-    if(data.types.some(t=>/affine|blocksuite/i.test(t)) || data.getData("text/html").includes("data-blocksuite-snapshot"))return;
     const point=drop ? {x:(event as DragEvent).clientX,y:(event as DragEvent).clientY} : undefined;
     const files=Array.from(data.files);
+    const mediaFiles=files.length&&files.every(f=>/^(image|video)\//.test(mediaType(f)));
+    const hasText=(data.types.includes("text/plain")&&!!data.getData("text/plain")) ||
+      (data.types.includes("text/html")&&!!data.getData("text/html"));
+    const mixedMediaText=!!mediaFiles&&hasText;
+    const blockClipboard=data.types.some(t=>/affine|blocksuite/i.test(t)) || data.getData("text/html").includes("data-blocksuite-snapshot");
+    if(blockClipboard&&!mixedMediaText)return;
+    if(mixedMediaText) {
+      const onCanvas=root.matches("affine-edgeless-root");
+      const nativeText=target.closest("rich-text,input,textarea,[contenteditable=true]");
+      if(!drop&&(!onCanvas||nativeText))return;
+      if(drop&&localDrag)return;
+      pasteMixed(root,event,data,drop,point,target,nativeText);
+      return;
+    }
     if(files.length && files.every(f=>/^(image|video)\//.test(mediaType(f)))) {
       event.preventDefault(); event.stopImmediatePropagation();
       try {void insertMedia(root,files,mediaDestination(root,point,!drop)).catch(e=>report(e.message));}
@@ -170,11 +228,7 @@ export function bindTransfers(doc:Document, report:(message:string)=>void) {
       if(!drop && (!onCanvas || nativeText || blockAt(root)?.closest('[data-editing=true]')))return;
       if(drop && localDrag)return;
       // Copy the transfer synchronously. Browsers protect its data after drop.
-      const transfer=new frame.DataTransfer();
-      for(const type of ["text/html","text/plain"]) {
-        const value=data.getData(type);if(value)transfer.setData(type,value);
-      }
-      const paste=new frame.ClipboardEvent("paste",{clipboardData:transfer,bubbles:true,cancelable:true,composed:true});
+      const paste=clipboardEvent(frame,data);
       event.preventDefault();event.stopImmediatePropagation();
       if(onCanvas && !nativeText) {
         const v=root.gfx.viewport;
