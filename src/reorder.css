@@ -6,10 +6,17 @@
 .reorder-grip { display: grid; place-items: center; flex: 0 0 30px; min-height: 38px; flex-shrink: 0; cursor: grab; color: #526578; touch-action: none; user-select: none; }
 .reorder-item > .reorder-grip { position: absolute; top: 4px; left: 4px; z-index: 1; width: 34px; background: #fff; border-radius: 4px; }
 [data-reordering], [data-reordering] * { cursor: grabbing !important; user-select: none; }
-[data-dragging] { opacity: .55; }
-[data-drop-side]::after { content: ""; position: absolute; height: 3px; left: 0; right: 0; background: #315c86; pointer-events: none; z-index: 2; }
-[data-drop-side="before"]::after { top: 0; }
-[data-drop-side="after"]::after { bottom: 0; }
+[data-dragging] { opacity: .4; transition: opacity 120ms ease; }
+.reorder-ghost { position: fixed; top: 0; left: 0; z-index: 9999; max-width: 240px; padding: 6px 12px; border: 1px solid #315c86; border-radius: 7px; background: #ffffffeb; backdrop-filter: blur(6px); box-shadow: 0 8px 24px #1f33472e, 0 2px 6px #1f33471a; color: #1f3347; font-size: 13.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; will-change: transform; }
+.reorder-ghost[data-kind="folder"] { background: #eef4faeb; font-weight: 600; }
+[data-drop-side]::after { content: ""; position: absolute; height: 2.5px; left: 4px; right: 2px; border-radius: 2px; background: #2563eb; pointer-events: none; z-index: 3; transition: opacity 100ms ease; }
+[data-drop-side="before"]::before, [data-drop-side="after"]::before { content: ""; position: absolute; left: 0; width: 7px; height: 7px; border-radius: 50%; background: #fff; border: 2px solid #2563eb; pointer-events: none; z-index: 4; box-sizing: border-box; }
+[data-drop-side="before"]::after { top: -1px; }
+[data-drop-side="before"]::before { top: -3px; }
+[data-drop-side="after"]::after { bottom: -1px; }
+[data-drop-side="after"]::before { bottom: -3px; }
+[data-drop-side="inside"]::after { top: 1px; bottom: 1px; left: 0; right: 0; height: auto; border: 2px solid #2563eb; border-radius: 6px; background: #2563eb14; }
+.books-grid [data-drop-side]::before { display: none; }
 .books-grid [data-drop-side]::after { width: 3px; height: auto; top: 0; bottom: 0; }
 .books-grid [data-drop-side="before"]::after { right: auto; }
 .books-grid [data-drop-side="after"]::after { left: auto; }

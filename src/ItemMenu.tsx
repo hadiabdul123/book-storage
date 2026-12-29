@@ -6,7 +6,7 @@ import "./itemMenu.css";
 
 export type ItemAction = { label: string; run: () => void; danger?: boolean; disabled?: boolean };
 
-export function ItemMenu({ title, children, actions, className, touch = false, reorderId, grip, icon }: { title: string; children: ReactNode; actions: ItemAction[]; className?: string; touch?: boolean; reorderId?: string; grip?: ReactNode; icon?: ReactNode }) {
+export function ItemMenu({ title, children, actions, className, touch = false, reorderId, reorderType, grip, icon }: { title: string; children: ReactNode; actions: ItemAction[]; className?: string; touch?: boolean; reorderId?: string; reorderType?: "page" | "folder"; grip?: ReactNode; icon?: ReactNode }) {
   const [point, setPoint] = useState<{ x: number; y: number }>();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -39,7 +39,7 @@ export function ItemMenu({ title, children, actions, className, touch = false, r
     window.addEventListener("resize", leave);
     return () => { document.removeEventListener("pointerdown", outside, true); window.removeEventListener("resize", leave); };
   }, [point]);
-  return <div data-reorder-id={reorderId} className={`workspace-item${className ? ` ${className}` : ""}`} onContextMenu={event => {
+  return <div data-reorder-id={reorderId} data-reorder-type={reorderType} className={`workspace-item${className ? ` ${className}` : ""}`} onContextMenu={event => {
     event.preventDefault();
     if (event.currentTarget.hasAttribute("data-dragging") || (event.target as Element).closest(".reorder-grip")) return;
     stopHold();

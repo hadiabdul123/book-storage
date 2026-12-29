@@ -4,7 +4,7 @@ import type { Notebook } from "./researchTypes";
 import { noteOrder, noteSection } from "./notebookSections";
 import type { ItemAction } from "./ItemMenu";
 
-export type Move = -1 | 1 | "first" | "last" | { id: string; after: boolean };
+export type Move = -1 | 1 | "first" | "last" | { id: string; after: boolean; inside?: boolean };
 
 export const recentBooks = (a: Book, b: Book) => b.addedAt.localeCompare(a.addedAt) || a.id.localeCompare(b.id);
 export const orderedBooks = (a: Book, b: Book) => manual(a, b) || recentBooks(a, b);

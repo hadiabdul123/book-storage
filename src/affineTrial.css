@@ -18,12 +18,24 @@
 .notebook-tree ul { margin: 0; padding: 0; list-style: none; }
 .notebook-tree li ul { margin-inline-start: 12px; padding-inline-start: 4px; border-inline-start: 1px solid #dce2e5; }
 .tree-row, .tree-actions { display: flex; align-items: center; }
+.tree-actions { gap: 4px; }
+.tree-item { gap: 0; border-radius: 5px; transition: background-color 120ms ease; }
+.tree-item .tree-row { flex: 1; min-width: 0; }
+.notebook-tree .tree-item > .reorder-grip { position: static; order: -1; flex: 0 0 28px; min-height: 34px; padding: 0; background: transparent; opacity: 0.45; transition: opacity 120ms ease; }
+.notebook-tree .tree-item:hover > .reorder-grip, .notebook-tree .tree-item:focus-within > .reorder-grip { opacity: 1; }
+.notebook-tree .tree-item > .workspace-more { flex-basis: 34px; min-height: 34px; }
 .tree-row[data-active=true] { border-radius: 5px; background: #eaf0f4; }
-.tree-row > button:first-child { flex: 1; overflow-wrap: anywhere; }
-.tree-row > button + button { opacity: .75; }
+.tree-row > button:first-child { flex: 1; overflow-wrap: anywhere; cursor: grab; }
+.tree-row > button:first-child:active { cursor: grabbing; }
+.tree-root-drop { display: none; margin: 6px 0 8px; padding: 9px; border: 1.5px dashed #9aabb7; border-radius: 6px; color: #536779; text-align: center; font-size: 13px; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
+.notebook-tree[data-reordering=true] .tree-root-drop { display: block; }
+.notebook-tree .tree-root-drop[data-drop-side] { border-color: #2563eb; background: #2563eb14; color: #1d4ed8; }
+.notebook-tree .tree-root-drop[data-drop-side]::before, .notebook-tree .tree-root-drop[data-drop-side]::after { display: none; }
+.notebook-tree [data-drop-side="inside"]::after { z-index: 3; }
 @media (max-width: 759px) {
   .sheet-pages { position: absolute; z-index: 5; inset: 0 auto 0 0; width: min(300px,85vw); box-shadow: 4px 0 14px #26354422; }
 }
+@media (pointer: coarse) { .notebook-tree .tree-item > .reorder-grip { flex-basis: 44px; min-height: 44px; } }
 
 .saved-notebook summary { cursor: pointer; padding: 5px 2px; font-weight: 600; overflow-wrap: anywhere; }
 .saved-notebook details { margin-inline-start: 12px; }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useLiveQuery } from "dexie-react-hooks";
-import { ArrowLeft, PanelsTopLeft, Plus, X } from "lucide-react";
+import { ArrowLeft, Download, PanelsTopLeft, Plus, X } from "lucide-react";
 import { db, get } from "./db";
 import { trialSync, type AffineStorage } from "./affineTrialSync";
 import { cloud } from "./sync";
@@ -318,6 +318,42 @@ export function AffineTrial() {
   function leave(path: string) {
     void settle.current().then(() => navigate(path)).catch(e => setNotice(e.message));
   }
+  async function runExport(action: () => Promise<void>) {
+    try {
+      await action();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    }
+  }
+  function exportPage(pageId: string) {
+    const workspace = frame()?.currentWorkspace;
+    if (!workspace) return;
+    const title = pages.find(p => p.id === pageId)?.title || "Untitled page";
+    void runExport(async () => {
+      const { exportAffinePage } = await import("./affineExport");
+      await exportAffinePage(workspace as never, pageId, title, setNotice);
+    });
+  }
+  function exportFolder(folderId: string, folderName: string) {
+    const workspace = frame()?.currentWorkspace;
+    if (!workspace) return;
+    const table = workspace.docs.docPropertiesStore.dbService.db.folders;
+    const exportable = pages.filter(p => !p.id.startsWith("section-"));
+    void runExport(async () => {
+      const { exportAffineFolder } = await import("./affineExport");
+      await exportAffineFolder(workspace as never, table, folderId, folderName, exportable, setNotice);
+    });
+  }
+  function exportAll() {
+    const workspace = frame()?.currentWorkspace;
+    if (!workspace) return;
+    const table = workspace.docs.docPropertiesStore.dbService.db.folders;
+    const exportable = pages.filter(p => !p.id.startsWith("section-"));
+    void runExport(async () => {
+      const { exportAffineNotebook } = await import("./affineExport");
+      await exportAffineNotebook(workspace as never, table, exportable, "Notebook", setNotice);
+    });
+  }
   return <main className="affine-trial">
     <nav aria-label="Notebook workspace">
       <a href="#/" onClick={e => {
@@ -334,6 +370,7 @@ export function AffineTrial() {
           picker.current={root,dest:mediaDestination(root)};
           upload.current?.click();
         }}><Plus size={16}/>Insert media</button>
+        <button onClick={exportAll} title="Export entire notebook as ZIP with HTML viewer and media"><Download size={16}/>Export</button>
         <input type="file" hidden multiple ref={upload} aria-label="Insert image or video" accept="image/*,video/*" onChange={e => {
           const files = Array.from(e.currentTarget.files || []);
           e.currentTarget.value = "";
@@ -353,7 +390,10 @@ export function AffineTrial() {
         rows={folders} pages={pages.filter(p=>!p.id.startsWith("section-"))} active={activePage} open={openPage}
         create={()=>frame()!.currentWorkspace!.docs.createDoc({}).id}
         trash={async id=>{const page=frame()?.currentWorkspace?.docs.list.doc$(id).value as PageRecord|undefined;if(page && !page.trash$.value)await page.moveToTrash();}}
-        rename={(id,name)=>void frame()!.currentWorkspace!.docs.changeDocTitle(id,name).catch(e=>setNotice(e.message))}/>}
+        rename={(id,name)=>void frame()!.currentWorkspace!.docs.changeDocTitle(id,name).catch(e=>setNotice(e.message))}
+        onExportPage={exportPage}
+        onExportFolder={exportFolder}
+        onExportAll={exportAll}/>}
       <button disabled={!activePage} aria-expanded={showLinks} onClick={()=>setShowLinks(!showLinks)}>Page links</button>
       {showLinks && <section aria-label="Page links" className="sheet-links">{!links ? <p role="status">Loading links…</p> : links.error ? <p role="alert">{links.error}</p> :
         (["incoming","outgoing"] as const).map(key=><div key={key}><strong>{key==="incoming"?"Links to this page":"Links from this page"}</strong>
