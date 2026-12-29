@@ -25,12 +25,15 @@ test("nested sidebar pages retain their document, canvas, and dropped media", as
   page.once("dialog",d=>d.accept("Atlas"));
   await sidebar.getByRole("button",{name:"New folder",exact:true}).click();
   page.once("dialog",d=>d.accept("Wetlands"));
-  await sidebar.getByRole("button",{name:"New folder in Atlas"}).click();
-  await sidebar.getByRole("button",{name:"New page in Wetlands"}).click();
+  await sidebar.getByRole("button",{name:"More actions for Atlas"}).click();
+  await page.getByRole("menuitem",{name:"New folder"}).click();
+  await sidebar.getByRole("button",{name:"More actions for Wetlands"}).click();
+  await page.getByRole("menuitem",{name:"New page"}).click();
   await expect.poll(pageId).not.toBe(first);
   const atlasPage=await pageId();
   page.once("dialog",d=>d.accept("Marsh"));
-  await sidebar.locator('[data-active="true"]').getByRole("button",{name:"Rename Untitled page"}).click();
+  await sidebar.locator('.tree-item:has([data-active="true"])').getByRole("button",{name:"More actions for Untitled page"}).click();
+  await page.getByRole("menuitem",{name:"Rename"}).click();
   await expect(sidebar.getByRole("button",{name:"Marsh",exact:true})).toBeVisible();
   const text=doc.locator("affine-paragraph").first();
   await text.click();

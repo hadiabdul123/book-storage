@@ -14,7 +14,7 @@ export function useReorderDrag(
   options?: { dragAnywhere?: boolean },
 ) {
   const cleanup = useRef<() => void>(undefined);
-  const suppress = useRef(0);
+  const suppress = useRef(false);
   const dragAnywhere = options?.dragAnywhere ?? false;
   useEffect(() => () => cleanup.current?.(), [enabled]);
 
@@ -102,7 +102,8 @@ export function useReorderDrag(
     window.addEventListener("pointerup", next => {
       if (next.pointerId !== pointer) return;
       if (active) {
-        suppress.current = performance.now() + 350;
+        suppress.current = true;
+        setTimeout(() => { suppress.current = false; }, 0);
         point = { x: next.clientX, y: next.clientY };
         update();
         const id = item.dataset.reorderId, at = over?.dataset.reorderId;
@@ -112,10 +113,13 @@ export function useReorderDrag(
     }, { signal });
     window.addEventListener("pointercancel", next => { if (next.pointerId === pointer) end(); }, { signal });
     window.addEventListener("blur", end, { signal });
-    window.addEventListener("keydown", next => { if (next.key === "Escape") { if (active) suppress.current = performance.now() + 350; end(); } }, { signal });
+    window.addEventListener("keydown", next => { if (next.key === "Escape") { end(); } }, { signal });
   }
   function onClickCapture(event: MouseEvent<HTMLElement>) {
-    if (event.detail && performance.now() < suppress.current) { event.preventDefault(); event.stopPropagation(); }
+    if (suppress.current) {
+      suppress.current = false;
+      if (event.detail) { event.preventDefault(); event.stopPropagation(); }
+    }
   }
   return {
     onPointerDown, onClickCapture,

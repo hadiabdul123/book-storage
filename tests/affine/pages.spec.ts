@@ -24,7 +24,8 @@ test("Pages keeps journal attachments and resumes the last regular page", async 
   const panel=page.getByRole("complementary",{name:"Notebook sidebar"});
   await expect(panel.getByRole("button",{name:"Untitled page",exact:true})).toHaveCount(2);
   page.once("dialog",d=>d.accept("Tide notes"));
-  await panel.locator('[data-active="true"]').getByRole("button",{name:"Rename Untitled page"}).click();
+  await panel.locator('.tree-item:has([data-active="true"])').getByRole("button",{name:"More actions for Untitled page"}).click();
+  await page.getByRole("menuitem",{name:"Rename"}).click();
   await panel.getByRole("button",{name:"Field journal",exact:true}).click();
   await expect(root.locator("video[controls]")).toBeVisible();
   await expect(root.getByRole("link",{name:"Download original"})).toBeVisible();
