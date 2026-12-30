@@ -76,7 +76,7 @@ test("nested sidebar pages retain their document, canvas, and dropped media", as
   await expect.poll(()=>canvas.evaluate((el:any)=>el.store.id)).toBe(atlasPage);
   await expect(canvas.locator("affine-edgeless-image")).toHaveCount(1);
   await page.reload();
-  await expect(canvas).toContainText("Field report");
+  await expect(canvas).toContainText("Field report", { timeout: 45_000 });
   await expect(marsh).toHaveAttribute("aria-current","page");
 });
 

@@ -120,8 +120,10 @@ export function AffineTrial() {
     setCanInsert(false); setActivePage(page);
     const key="leafmark-view:"+workspace.id+":"+page;
     f.workbench.openDoc({docId:page,mode:f.localStorage.getItem(key)==="edgeless"?"edgeless":"page"});
-    if (!workspace.docs.list.doc$(page).value?.properties$.value.journal && !page.startsWith("section-"))
+    if (!workspace.docs.list.doc$(page).value?.properties$.value.journal && !page.startsWith("section-")) {
+      f.localStorage.setItem("leafmark-last-page:" + workspace.id, page);
       void db.meta.put({key:"affine-last-page:" + workspace.id,value:page}).catch(e=>setNotice(e.message));
+    }
   }
   useEffect(() => {
     if (!pagesOpen) return;
@@ -271,7 +273,8 @@ export function AffineTrial() {
         };
         const available = () => workspace.docs.list.docs$.value.filter(p => !p.trash$.value && !p.properties$.value.isTemplate);
         if (!id) await migrateLegacyNotebooks(workspace as unknown as MigrationWorkspace, assetBase, syncNow, setMigrationStatus);
-        const last = (await db.meta.get("affine-last-page:" + workspaceId))?.value;
+        const last = frame.localStorage.getItem("leafmark-last-page:" + workspaceId)
+          || (await db.meta.get("affine-last-page:" + workspaceId))?.value;
         if (stopped) return;
         const records = available();
         const regular = records.filter(p => !p.properties$.value.journal && !p.id.startsWith("section-"));
